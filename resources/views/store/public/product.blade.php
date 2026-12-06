@@ -5,19 +5,11 @@
 @section('content')
 <nav class="live-breadcrumb" aria-label="مسار التنقل"><a href="{{ route('store.home') }}">الرئيسية</a><span>/</span>@if($entry->section)<a href="{{ route('store.section',$entry->section->slug) }}">{{ $entry->section->name }}</a><span>/</span>@endif<span>{{ $entry->product->name }}</span></nav>
 <div class="live-product-details">
-<section class="shop-product-gallery" aria-label="صور المنتج حسب اللون">
-<div class="shop-main-photos">@forelse($entry->product->variants->unique('color_id') as $variant)
-@php($image=$entry->product->images->firstWhere('color_id',$variant->color_id))
-<figure data-color-photo="{{ $variant->color_id }}" @if(!$loop->first) hidden @endif>@if($image)<a href="{{ $image->optimized_url }}" target="_blank" rel="noopener"><img src="{{ $image->optimized_url }}" alt="{{ $entry->product->name }} — {{ $variant->color->name }}" width="1200" height="1200"></a>@else<div class="live-placeholder">@include('store.public.icon',['name'=>'hanger'])<span>لا توجد صورة لهذا اللون بعد</span></div>@endif<figcaption>{{ $variant->color->name }}</figcaption></figure>
-@empty<div class="live-placeholder">@include('store.public.icon',['name'=>'hanger'])<span>الصور تتوفر قريبًا</span></div>@endforelse</div>
-<div class="shop-photo-thumbs">@foreach($entry->product->variants->unique('color_id') as $variant)
-@php($image=$entry->product->images->firstWhere('color_id',$variant->color_id))
-<button type="button" data-gallery-color="{{ $variant->color_id }}" aria-label="عرض اللون {{ $variant->color->name }}" aria-pressed="{{ $loop->first?'true':'false' }}">@if($image)<img src="{{ $image->thumbnail_url }}" alt="{{ $variant->color->name }}" width="80" height="80">@else@include('store.public.icon',['name'=>'hanger'])@endif</button>@endforeach</div>
-</section>
+@include('store.public.product-gallery')
 <section class="live-details-text"><p class="shop-eyebrow">{{ $entry->section?->name??'من تشكيلتنا' }}</p><h1>{{ $entry->product->name }}</h1>
 @if($variantOptions->isNotEmpty())<p class="shop-product-price"><span data-product-price>{{ $variantOptions->first()['price'] }}</span> <small>₪</small><del data-product-base hidden></del></p>@endif
 @if($entry->description??$entry->product->description)<p class="live-description">{{ $entry->description??$entry->product->description }}</p>@endif
-<form data-add-product data-product-name="{{ $entry->product->name }}" data-product-image="{{ $entry->product->images->first()?->thumbnail_url }}">
+<form data-add-product data-product-name="{{ $entry->product->name }}" data-product-image="{{ $entry->product->images->first()?->thumbnail_url ?? ($entry->product->image_path ? Storage::disk('public')->url($entry->product->image_path) : '') }}">
 <script type="application/json" data-variant-options>{!! json_encode($variantOptions,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_UNESCAPED_UNICODE) !!}</script>
 <label class="shop-native-variant">اللون والمقاس<select name="variant" required><option value="">اختر اللون والمقاس</option>@foreach($entry->product->variants as $variant)@php($option=$variantOptions->firstWhere('id',$variant->id))<option value="{{ $variant->id }}" @disabled(!$option['available'])>{{ $variant->color->name }} / {{ $variant->size->name }} — {{ $option['price'] }} ₪</option>@endforeach</select></label>
 <fieldset class="shop-color-options"><legend>اللون <span data-color-name></span></legend>@foreach($entry->product->variants->unique('color_id') as $variant)

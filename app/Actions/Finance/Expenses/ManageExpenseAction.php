@@ -4,10 +4,13 @@ namespace App\Actions\Finance\Expenses;
 
 use App\Actions\Finance\FinanceContext;
 use App\Actions\Finance\PostJournalAction;
+use App\Actions\Store\StoreOrderFinance;
 use App\Models\Expense;
 use App\Models\ExpensePayment;
 use App\Models\FinancialAccount;
 use App\Models\JournalEntry;
+use App\Models\StoreOrder;
+use App\Models\StoreOrderPayment;
 use App\Models\User;
 use App\Support\Sales\OperationContext;
 use Carbon\CarbonImmutable;
@@ -120,6 +123,41 @@ class ManageExpenseAction
         });
     }
 
+    public function settleWithCourierReceivable(Expense $expense, array $data, User $actor): ExpensePayment
+    {
+        return OperationContext::run(function () use ($expense, $data, $actor): ExpensePayment {
+            $date = FinanceContext::authorize($actor, $expense->branch_id, 'finance.expenses.pay');
+            $current = Expense::whereKey($expense->id)->lockForUpdate()->firstOrFail();
+            $hash = OperationContext::hash([$current->id, $data]);
+            if ($existing = ExpensePayment::where('client_uuid', $data['client_uuid'])->first()) {
+                return OperationContext::replay($existing, $hash);
+            }
+            abort_unless($current->status === 'approved', 409, 'اعتمد أجرة التوصيل قبل تسويتها.');
+            $amount = FinanceContext::amount($data['amount']);
+            $paid = (int) $current->payments()->where('status', 'approved')->sum('amount_minor');
+            abort_unless($amount <= (int) $current->amount_minor - $paid, 422, 'المبلغ يتجاوز أجرة التوصيل المتبقية.');
+            $order = StoreOrder::where('courier_expense_id', $current->id)->lockForUpdate()->firstOrFail();
+            $offset = StoreOrderPayment::where('operation_uuid', $data['client_uuid'])->where('store_order_id', $order->id)
+                ->where('kind', 'provider_offset')->firstOrFail();
+            abort_unless((int) $offset->amount_minor === $amount && $offset->received_by === 'courier'
+                && app(StoreOrderFinance::class)->balances($order)['held_minor'] >= $amount, 422,
+                'لا توجد عهدة مندوب مثبتة لهذا الطلب تغطي أجرة المقاصة.');
+            $account = FinancialAccount::where('code', 'courier_receivables')->where('type', 'system')->whereNull('branch_id')
+                ->where('is_active', true)->where('is_posting', true)->lockForUpdate()->firstOrFail();
+            $payment = ExpensePayment::create(['client_uuid' => $data['client_uuid'], 'request_hash' => $hash,
+                'expense_id' => $current->id, 'branch_id' => $current->branch_id, 'financial_account_id' => $account->id,
+                'created_by' => $actor->id, 'transaction_date' => $date, 'amount_minor' => $amount,
+                'reference' => $data['reference'] ?? null, 'reason' => $data['reason']]);
+            app(PostJournalAction::class)->execute($payment, 'expense_payment', $current->branch_id, $actor, $date, [
+                ['account' => 'expense_payables', 'amount' => $amount, 'expense_id' => $current->id],
+                ['account' => $account->id, 'amount' => -$amount, 'expense_id' => $current->id],
+            ], 'مقاصة أجرة توصيل '.$payment->number);
+            OperationContext::audit($payment, $actor, 'expense_payment.courier_offset', $data['reason']);
+
+            return $payment;
+        });
+    }
+
     public function reversePayment(ExpensePayment $payment, User $actor, string $reason): ExpensePayment
     {
         return OperationContext::run(function () use ($payment, $actor, $reason): ExpensePayment {
@@ -135,6 +173,12 @@ class ManageExpenseAction
             $entry = JournalEntry::where('source_type', $current->getMorphClass())->where('source_id', $current->id)->where('event', 'expense_payment')->firstOrFail();
             app(PostJournalAction::class)->reverse($entry, $actor, $reason, $date);
             $current->update(['status' => 'reversed', 'reversed_at' => now()]);
+            $offset = StoreOrderPayment::where('operation_uuid', $current->client_uuid)->where('kind', 'provider_offset')->first();
+            if ($offset) {
+                $order = StoreOrder::whereKey($offset->store_order_id)->lockForUpdate()->firstOrFail();
+                $balances = app(StoreOrderFinance::class)->balances($order->fresh(['invoice', 'payments']));
+                $order->update(['courier_paid_minor' => $balances['provider_paid_minor'], 'settlement_status' => $balances['settlement_status']]);
+            }
             OperationContext::audit($current, $actor, 'expense_payment.reversed', $reason);
 
             return $current;

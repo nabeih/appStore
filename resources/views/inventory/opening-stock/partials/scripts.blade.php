@@ -12,6 +12,7 @@
         'saveUrl' => route('inventory.opening-stock.store'),
         'csrf' => csrf_token(),
         'canManageMinimum' => \App\Support\Access\AccessPermissions::canManageMinimumPrices(auth()->user()),
+        'progressiveBranchIds' => \App\Models\AuditEvent::where('subject_type', \App\Models\Branch::class)->where('action', 'operation.progressive_started')->whereIn('subject_id', $openingStockBranches->pluck('id'))->pluck('subject_id')->all(),
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}</script>
     <script src="{{ asset('assets/admin/js/pages/inventory/opening-stock.js') }}" defer></script>
 @endpush

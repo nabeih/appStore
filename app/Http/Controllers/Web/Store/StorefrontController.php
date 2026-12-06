@@ -20,6 +20,7 @@ use App\Support\Sales\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
 
 class StorefrontController extends Controller
@@ -107,7 +108,8 @@ class StorefrontController extends Controller
         });
         $structured = ['@context' => 'https://schema.org', '@type' => 'Product', 'name' => $entry->product->name,
             'description' => $entry->description ?? $entry->product->description,
-            'image' => $entry->product->images->pluck('optimized_url')->all(),
+            'image' => $entry->product->images->pluck('optimized_url')->whenEmpty(fn ($images) => $entry->product->image_path
+                ? collect([Storage::disk('public')->url($entry->product->image_path)]) : $images)->all(),
             'offers' => $entry->product->variants->map(function ($variant) use ($entry, $variantOptions): array {
                 $option = $variantOptions->firstWhere('id', $variant->id);
 
@@ -119,7 +121,8 @@ class StorefrontController extends Controller
         return view('store.public.product', array_replace($data, compact('entry', 'offers', 'structured', 'variantOptions'), [
             'pageTitle' => $entry->seo_title ?: $entry->product->name,
             'pageDescription' => $entry->seo_description ?: $entry->description ?: $entry->product->description ?: $data['pageDescription'],
-            'canonical' => route('store.product', $entry->slug), 'ogImage' => $entry->product->images->first()?->optimized_url, 'ogType' => 'product',
+            'canonical' => route('store.product', $entry->slug), 'ogImage' => $entry->product->images->first()?->optimized_url
+                ?? ($entry->product->image_path ? Storage::disk('public')->url($entry->product->image_path) : null), 'ogType' => 'product',
         ]));
     }
 

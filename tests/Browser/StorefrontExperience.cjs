@@ -11,7 +11,7 @@ const { openChrome } = require('./ChromeSession.cjs');
     const chrome = await openChrome('storefront-after'), screenshots = [];
     const shot = async (name, width) => {
         await chrome.viewport(width);
-        await chrome.until('getComputedStyle(document.body).fontFamily.includes("ShopChanga") && getComputedStyle(document.querySelector(".shop-header .shop-icon")).width === "24px"');
+        await chrome.until('getComputedStyle(document.body).fontFamily.includes("ShopTajawal") && getComputedStyle(document.querySelector(".shop-header .shop-icon")).width === "24px"');
         await chrome.evaluate('document.fonts.ready');
         await new Promise(resolve => setTimeout(resolve, 200));
         const size = await chrome.evaluate('({width:innerWidth,scroll:document.documentElement.scrollWidth,rtl:document.documentElement.dir})');

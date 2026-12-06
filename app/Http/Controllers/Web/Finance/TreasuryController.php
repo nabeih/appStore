@@ -13,16 +13,19 @@ use App\Models\CashCount;
 use App\Models\FinancialAccount;
 use App\Models\JournalLine;
 use App\Models\TreasuryDocument;
+use App\Support\ExcelDownload;
+use App\Support\Sales\Money;
 use App\Support\Sales\OperationContext;
 use App\Support\Sales\SalesReports;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class TreasuryController extends Controller
 {
-    public function index(SearchRequest $request): View|JsonResponse
+    public function index(SearchRequest $request): View|JsonResponse|BinaryFileResponse
     {
         if (! FinanceContext::installed()) {
             return view('finance.pending');
@@ -36,13 +39,34 @@ class TreasuryController extends Controller
         abort_if($periodFilters['from'] > $day, 422, 'تاريخ البداية يجب ألا يتجاوز النهاية.');
         $period = app(FinanceReports::class)->periodFor($request->user(), $periodFilters);
         $completeness = app(FinanceReports::class)->completeness([$branchId]);
-        if ($request->expectsJson() || $request->boolean('export')) {
-            $headers = ['Cache-Control' => 'no-store, private'];
-            if ($request->boolean('export')) {
-                $headers['Content-Disposition'] = 'attachment; filename="operating-period-report.json"';
+        if ($request->filled('export') && $request->query('format') !== 'json') {
+            $labels = [
+                'net_sales_minor' => 'صافي المبيعات', 'sales_returns_minor' => 'مرتجعات المبيعات',
+                'cogs_minor' => 'تكلفة البضاعة المباعة', 'gross_profit_minor' => 'مجمل الربح',
+                'expenses_minor' => 'المصروفات التشغيلية', 'inventory_loss_minor' => 'خسائر المخزون',
+                'variance_minor' => 'فرق النقد', 'delivery_revenue_minor' => 'إيراد التوصيل',
+                'operating_income_minor' => 'الدخل التشغيلي', 'result_minor' => 'نتيجة الفترة',
+                'gross_margin_percent' => 'هامش الربح الإجمالي', 'operating_margin_percent' => 'هامش النتيجة التشغيلية',
+            ];
+            $moneyKeys = array_filter(array_keys($labels), static fn (string $key): bool => str_ends_with($key, '_minor'));
+            $branchName = $branches->firstWhere('id', $branchId)?->name ?? 'غير متاح';
+            $rows = [['البيان', 'القيمة'], ['الفرع', $branchName], ['من', $periodFilters['from']], ['إلى', $periodFilters['to']],
+                ['اكتمال البيانات', $completeness['complete'] ? 'نعم' : 'لا']];
+            foreach ($labels as $key => $label) {
+                if (! array_key_exists($key, $period)) {
+                    continue;
+                }
+                $value = $period[$key];
+                $display = in_array($key, $moneyKeys, true)
+                    ? ($value === null ? '??? ????' : Money::format((int) $value))
+                    : ($value === null ? '?? ?????' : (string) $value.($key === 'gross_margin_percent' || $key === 'operating_margin_percent' ? '%' : ''));
+                $rows[] = [$label, $display];
             }
 
-            return response()->json(['filters' => $periodFilters, 'period' => $period, 'completeness' => $completeness], 200, $headers);
+            return app(ExcelDownload::class)->download('operating-period-report.xlsx', ['????? ??????' => $rows]);
+        }
+        if ($request->expectsJson()) {
+            return response()->json(['filters' => $periodFilters, 'period' => $period, 'completeness' => $completeness], 200, ['Cache-Control' => 'no-store, private']);
         }
         $next = CarbonImmutable::parse($day)->addDay()->toDateString();
         $accounts = FinancialAccount::where('branch_id', $branchId)->whereIn('type', ['cash', 'bank', 'wallet'])

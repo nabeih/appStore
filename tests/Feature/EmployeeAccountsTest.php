@@ -13,6 +13,7 @@ use Illuminate\Contracts\Encryption\Encrypter;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Tests\Feature\Sales\SalesTestCase;
@@ -203,6 +204,35 @@ class EmployeeAccountsTest extends SalesTestCase
         app(ManageAccessAction::class)->assign($this->owner, $employee, array_replace($data, ['is_active' => true]));
         $this->loginEmployee($employee);
         $this->getJson('/api/inventories')->assertOk();
+    }
+
+    public function test_owner_can_freeze_and_reactivate_another_owner_with_dual_password_and_revocation(): void
+    {
+        $target = User::factory()->salesOwner()->create(['password' => Hash::make('Target-Owner!927')]);
+        $token = $target->createToken('test-owner')->accessToken;
+        DB::table('sessions')->insert(['id' => 'owner-session', 'user_id' => $target->id, 'ip_address' => '127.0.0.1', 'user_agent' => 'test', 'payload' => '', 'last_activity' => now()->timestamp]);
+
+        $this->put(route('access.users.owner-status', $target), ['active' => false, 'current_password' => 'password', 'target_password' => 'Target-Owner!927'])->assertRedirect(route('access.users.index'));
+        $this->assertFalse($target->fresh()->is_active);
+        $this->assertDatabaseMissing('sessions', ['id' => 'owner-session']);
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $token->id]);
+        $this->assertDatabaseHas('audit_events', ['action' => 'access.owner_frozen', 'subject_id' => $target->id]);
+        Auth::logout();
+        $this->post(route('login.store'), ['username' => $target->username, 'password' => 'Target-Owner!927'])->assertSessionHasErrors('username');
+        Auth::login($this->owner);
+
+        $this->put(route('access.users.owner-status', $target), ['active' => true, 'current_password' => 'password'])->assertRedirect(route('access.users.index'));
+        $this->assertTrue($target->fresh()->is_active);
+        $this->assertDatabaseHas('audit_events', ['action' => 'access.owner_activated', 'subject_id' => $target->id]);
+    }
+
+    public function test_owner_freeze_requires_both_passwords_and_cannot_freeze_the_last_active_owner(): void
+    {
+        $target = User::factory()->salesOwner()->create(['password' => Hash::make('Target-Owner!927')]);
+        $this->putJson(route('access.users.owner-status', $target), ['active' => false, 'current_password' => 'wrong', 'target_password' => 'Target-Owner!927'])->assertUnprocessable();
+        $this->assertTrue($target->fresh()->is_active);
+        $this->putJson(route('access.users.owner-status', $target), ['active' => false, 'current_password' => 'password', 'target_password' => 'wrong'])->assertUnprocessable();
+        $this->assertTrue($target->fresh()->is_active);
     }
 
     public function test_changed_role_is_effective_in_an_already_open_employee_session(): void

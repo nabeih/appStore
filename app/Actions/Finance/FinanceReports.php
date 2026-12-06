@@ -7,6 +7,7 @@ use App\Actions\Inventory\ProgressiveOperation;
 use App\Models\AuditEvent;
 use App\Models\Branch;
 use App\Models\FinancialAccount;
+use App\Models\IndependentDebt;
 use App\Models\JournalLine;
 use App\Models\OpeningStockEntry;
 use App\Models\PurchaseInvoice;
@@ -38,9 +39,22 @@ class FinanceReports
             $operational = Money::add($operational, Money::sum($settlements->map(fn ($row): int => $row->amount_minor - $row->paid_minor)->all()));
             $settlementDrift = $settlements->filter(fn ($row): bool => $row->paid_minor !== (int) $row->actual_paid)->pluck('id')->all();
         }
+        $receivableOperational = 0;
+        $receivableLedger = 0;
+        if (app(ManageIndependentDebt::class)->installed()) {
+            $debts = IndependentDebt::where('supplier_id', $supplierId)->where('branch_id', $branchId)->where('status', 'approved')
+                ->withSum(['collections as collected_minor' => fn ($query) => $query->where('status', 'approved')], 'amount_minor')->get();
+            $receivableOperational = Money::sum($debts->map(fn (IndependentDebt $debt): int => $debt->amount_minor - (int) $debt->collected_minor)->all());
+            $receivableLedger = Money::integer((string) JournalLine::where('supplier_id', $supplierId)
+                ->whereHas('entry', fn ($query) => $query->where('branch_id', $branchId))
+                ->whereHas('account', fn ($query) => $query->where('code', 'supplier_receivables'))
+                ->selectRaw('COALESCE(SUM(debit_minor),0)-COALESCE(SUM(credit_minor),0) AS due')->value('due'));
+        }
 
         return ['operational_minor' => $operational, 'ledger_minor' => $ledger, 'difference_minor' => $operational - $ledger,
-            'payment_cache_drift' => $invoices->filter(fn ($invoice) => (int) $invoice->paid_minor !== (int) $invoice->actual_paid)->pluck('id')->all(), 'settlement_payment_cache_drift' => $settlementDrift];
+            'payment_cache_drift' => $invoices->filter(fn ($invoice) => (int) $invoice->paid_minor !== (int) $invoice->actual_paid)->pluck('id')->all(),
+            'settlement_payment_cache_drift' => $settlementDrift, 'receivable_operational_minor' => $receivableOperational,
+            'receivable_ledger_minor' => $receivableLedger, 'receivable_difference_minor' => $receivableOperational - $receivableLedger];
     }
 
     public function completeness(?array $branchIds = null): array

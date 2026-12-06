@@ -7,12 +7,16 @@ use App\Actions\Finance\Expenses\ManageExpenseAction;
 use App\Actions\Finance\FinanceReports;
 use App\Actions\Finance\PostJournalAction;
 use App\Actions\Store\ManageStoreContent;
+use App\Actions\Store\ReconcileStoreReservations;
+use App\Actions\Store\StoreContext;
 use App\Actions\Store\StoreOrderFinance;
 use App\Actions\Store\StorePricing;
 use App\Models\AppAlertEvent;
 use App\Models\AuditEvent;
 use App\Models\DeliveryZone;
 use App\Models\Expense;
+use App\Models\ExpensePayment;
+use App\Models\FinancialAccount;
 use App\Models\Inventory;
 use App\Models\ProductVariant;
 use App\Models\StoreListing;
@@ -22,10 +26,12 @@ use App\Models\StoreSetting;
 use App\Models\User;
 use App\Support\Sales\OperationContext;
 use App\Support\Sales\SalesAccess;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Illuminate\Validation\ValidationException;
 use Tests\Feature\Sales\SalesTestCase;
 
 class StoreCommerceTest extends SalesTestCase
@@ -97,7 +103,9 @@ class StoreCommerceTest extends SalesTestCase
         $review = $this->withCookie(config('session.cookie'), session()->getId())->get(route('store.orders.show', $order))->assertOk();
         $this->assertTrue(app('view')->shared('errors')->has('minimum_quote'), 'The view must receive the minimum quote from the session.');
         $this->assertTrue(str_contains($review->getContent(), 'name="below_minimum_confirmation"'), 'The confirmation token input must be rendered.');
-        $review->assertSee('35.000000')->assertDontSee('minimum_quote');
+        $review->assertSee('35.000000');
+        $visibleHtml = preg_replace('/<script\b[^>]*>.*?<\/script>/s', '', $review->getContent());
+        $this->assertStringNotContainsString('minimum_quote', $visibleHtml);
         $this->flushSession();
         $this->actingAs($this->owner);
         $data['below_minimum_confirmation'] = $warning['token'];
@@ -139,10 +147,203 @@ class StoreCommerceTest extends SalesTestCase
             $this->get(route('store.admin.content.index', $type))->assertOk();
             $this->get(route('store.admin.content.create', $type))->assertOk();
         }
-        $this->get(route('store.orders.index'))->assertOk();
+        $listing = StoreListing::where('product_id', $this->variant->product_id)->firstOrFail();
+        $this->get(route('store.admin.content.edit', ['products', $listing->id]))
+            ->assertOk()->assertSee('صور المنتج على الموقع')->assertSee('data-store-product', false)
+            ->assertSee('data-store-gallery-upload', false);
+        $this->get(route('catalog.product-images.index', $this->variant->product_id))
+            ->assertOk()->assertJsonStructure(['data', 'product' => ['image_url', 'colors']]);
+        $this->get(route('store.orders.index'))->assertOk()->assertSee('الخطوة التالية');
         $order = $this->order();
         $this->get(route('store.orders.show', $order))->assertOk();
         $this->get(route('store.admin.orders.show', $order))->assertOk();
+    }
+
+    public function test_payment_is_hidden_until_delivery_and_conflict_returns_to_order_page(): void
+    {
+        $order = $this->order();
+        $showUrl = route('store.orders.show', $order);
+        $this->get($showUrl)->assertOk()->assertSee('الخطوة المطلوبة الآن')
+            ->assertSee('store-order-action-choices')->assertSee('name="action" value="confirm"', false)
+            ->assertDontSee('<select name="action"', false)->assertDontSee('data-order-payment', false);
+
+        $payload = ['operation_uuid' => (string) Str::uuid(), 'kind' => 'collect', 'received_by' => 'store', 'amount' => '1.00',
+            'method' => 'cash', 'account_id' => $this->cash->id, 'reason' => 'تحصيل تجريبي قبل التسليم'];
+        $this->post(route('store.orders.payment', $order), $payload)
+            ->assertRedirect($showUrl)->assertSessionHasErrors('order_action');
+        $this->assertDatabaseCount('store_order_payments', 0);
+
+        $this->step($order, 'confirm')->assertRedirect();
+        $this->step($order, 'dispatch', ['courier_name' => 'مزوّد تجريبي'])->assertRedirect();
+        $this->step($order, 'deliver')->assertRedirect();
+        $this->get($showUrl)->assertOk()->assertSee('data-order-payment', false)
+            ->assertSee('المحل مباشرة')->assertSee('مزوّد التوصيل')
+            ->assertSee('فاتورة البيع')->assertSee('التحصيل من الزبون')
+            ->assertSee('من المقبوض ما زال لدى المزوّد');
+    }
+
+    public function test_order_page_hides_delivery_when_operator_cannot_post_sale(): void
+    {
+        $order = $this->dispatched();
+        $role = SalesAccess::provisionRole('store_order_operator');
+        $role->permissions()->sync(DB::table('permissions')->whereIn('name', ['store.orders.view', 'store.orders.manage'])->pluck('id'));
+        $operator = User::factory()->create(['role_id' => $role->id, 'branch_id' => $this->branchId]);
+        $this->actingAs($operator);
+
+        $this->get(route('store.orders.show', $order))->assertOk()
+            ->assertSee('إتمام التسليم والبيع يحتاج صلاحية إتمام البيع')
+            ->assertDontSee('value="deliver"', false)
+            ->assertSee('value="cancel"', false);
+        $this->step($order, 'deliver')->assertForbidden();
+        $showUrl = route('store.orders.show', $order);
+        $this->from($showUrl)->post(route('store.orders.transition', $order), [
+            'operation_uuid' => (string) Str::uuid(), 'version' => $order->fresh()->version,
+            'action' => 'deliver', 'reason' => 'تجربة منع التسليم بلا صلاحية',
+        ])->assertRedirect($showUrl)->assertSessionHasErrors('order_action');
+        $this->assertDatabaseCount('sale_invoices', 0);
+    }
+
+    public function test_dispatch_error_is_shown_on_order_page_without_changing_status(): void
+    {
+        $order = $this->order();
+        $this->step($order, 'confirm')->assertRedirect();
+        $showUrl = route('store.orders.show', $order);
+
+        $this->from($showUrl)->post(route('store.orders.transition', $order), [
+            'operation_uuid' => (string) Str::uuid(), 'version' => $order->fresh()->version,
+            'action' => 'dispatch', 'reason' => 'تجربة رسالة منع الإخراج',
+        ])->assertRedirect($showUrl)->assertSessionHasErrors('order_action');
+        $this->assertSame('confirmed', $order->fresh()->status);
+    }
+
+    public function test_delivery_identifies_missing_financial_account_and_rolls_back_everything(): void
+    {
+        $order = $this->dispatched();
+        DB::table('financial_accounts')->where('code', 'delivery_revenue')->delete();
+        $showUrl = route('store.orders.show', $order);
+
+        $this->from($showUrl)->post(route('store.orders.transition', $order), [
+            'operation_uuid' => (string) Str::uuid(), 'version' => $order->version,
+            'action' => 'deliver', 'reason' => 'تسليم تجريبي مع حساب توصيل غير موجود',
+        ])->assertRedirect($showUrl)->assertSessionHasErrors('account');
+
+        $page = $this->withCookie(config('session.cookie'), session()->getId())->get($showUrl)->assertOk();
+        $this->assertTrue(str_contains($page->getContent(), 'delivery_revenue'));
+        $this->assertTrue(str_contains($page->getContent(), 'مفقود'));
+        $this->assertTrue(str_contains($page->getContent(), 'اطلب من مسؤول النظام تهيئتها'));
+        $page->assertDontSee('value="deliver"', false);
+        $this->assertArrayHasKey('delivery_revenue', app(StoreOrderFinance::class)->accountIssues());
+        $this->assertTrue(StoreSetting::where('is_open', true)->exists());
+        $auditExitCode = Artisan::call('app:finance-audit', ['--json' => true]);
+        $auditOutput = Artisan::output();
+        $this->assertSame(1, $auditExitCode, $auditOutput);
+        $this->assertArrayHasKey('delivery_revenue', json_decode($auditOutput, true)['store_account_issues'] ?? [], $auditOutput);
+        $this->assertSame('dispatched', $order->fresh()->status);
+        $this->assertDatabaseCount('sale_invoices', 0);
+        $this->assertDatabaseCount('expenses', 0);
+        $this->assertSame(10, (int) Inventory::where('product_variant_id', $this->variant->id)->value('quantity'));
+    }
+
+    public function test_missing_order_account_blocks_dispatch_before_goods_leave(): void
+    {
+        $order = $this->order();
+        $this->step($order, 'confirm')->assertRedirect();
+        DB::table('financial_accounts')->where('code', 'delivery_revenue')->delete();
+
+        $this->get(route('store.orders.show', $order))->assertOk()->assertDontSee('value="dispatch"', false);
+        $this->from(route('store.orders.show', $order))->post(route('store.orders.transition', $order), [
+            'operation_uuid' => (string) Str::uuid(), 'version' => $order->fresh()->version,
+            'action' => 'dispatch', 'courier_name' => 'مزوّد تجريبي', 'reason' => 'تجربة منع الإخراج عند غياب الحساب',
+        ])->assertRedirect()->assertSessionHasErrors('account');
+
+        $this->assertSame('confirmed', $order->fresh()->status);
+        $this->assertDatabaseCount('sale_invoices', 0);
+        $this->assertDatabaseCount('expenses', 0);
+    }
+
+    public function test_opening_store_settings_repair_missing_delivery_account_once_without_posting_a_journal(): void
+    {
+        DB::table('financial_accounts')->where('code', 'delivery_revenue')->delete();
+        $journalCount = DB::table('journal_entries')->count();
+        $this->assertSame('accounts_not_ready', app(StoreContext::class)->checkoutState()['code']);
+        $this->postJson(route('store.place'), $this->orderData())->assertUnprocessable()->assertJsonValidationErrors('checkout');
+
+        $settings = ['name' => $this->settings->name, 'branch_id' => $this->branchId,
+            'policy' => $this->settings->policy, 'is_open' => true];
+        app(ManageStoreContent::class)->save('settings', $settings, $this->owner);
+        $accountId = FinancialAccount::where('code', 'delivery_revenue')->firstOrFail()->id;
+        app(ManageStoreContent::class)->save('settings', $settings, $this->owner);
+
+        $this->assertSame($accountId, FinancialAccount::where('code', 'delivery_revenue')->firstOrFail()->id);
+        $this->assertSame(1, FinancialAccount::where('code', 'delivery_revenue')->count());
+        $this->assertSame($journalCount, DB::table('journal_entries')->count());
+        $this->assertSame('ready', app(StoreContext::class)->checkoutState()['code']);
+    }
+
+    public function test_store_access_command_repairs_missing_delivery_account_without_duplicate_or_journal(): void
+    {
+        DB::table('financial_accounts')->where('code', 'delivery_revenue')->delete();
+        $journalCount = DB::table('journal_entries')->count();
+
+        $commandOptions = ['--owner' => $this->owner->username, '--confirm' => true];
+        $this->assertSame(0, Artisan::call('app:store-access', $commandOptions));
+        $accountId = FinancialAccount::where('code', 'delivery_revenue')->firstOrFail()->id;
+        $this->assertSame(0, Artisan::call('app:store-access', $commandOptions));
+
+        $this->assertSame($accountId, FinancialAccount::where('code', 'delivery_revenue')->firstOrFail()->id);
+        $this->assertSame(1, FinancialAccount::where('code', 'delivery_revenue')->count());
+        $this->assertSame($journalCount, DB::table('journal_entries')->count());
+    }
+
+    public function test_invalid_existing_delivery_account_blocks_activation_without_rewriting_it(): void
+    {
+        $this->settings->update(['is_open' => false]);
+        DB::table('financial_accounts')->where('code', 'delivery_revenue')->delete();
+        $invalid = FinancialAccount::create(['code' => 'delivery_revenue', 'name' => 'حساب قديم يحتاج مراجعة',
+            'type' => 'cash', 'branch_id' => $this->branchId]);
+        $journalCount = DB::table('journal_entries')->count();
+
+        try {
+            app(ManageStoreContent::class)->save('settings', ['name' => $this->settings->name, 'branch_id' => $this->branchId,
+                'policy' => $this->settings->policy, 'is_open' => true], $this->owner);
+            $this->fail('An invalid historical account must block store activation.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('delivery_revenue', $exception->errors()['account'][0]);
+        }
+
+        $this->assertFalse($this->settings->fresh()->is_open);
+        $this->assertSame($invalid->id, FinancialAccount::where('code', 'delivery_revenue')->firstOrFail()->id);
+        $this->assertSame($journalCount, DB::table('journal_entries')->count());
+    }
+
+    public function test_journal_error_names_the_aggregate_account_without_posting_to_it(): void
+    {
+        $aggregate = new FinancialAccount(['code' => 'TEST-GROUP', 'name' => 'حساب تجميعي تجريبي', 'type' => 'cash', 'branch_id' => $this->branchId]);
+        $aggregate->forceFill(['is_posting' => false, 'is_protected' => false, 'account_group' => 'asset', 'normal_balance' => 'debit'])->save();
+        $before = DB::table('journal_entries')->count();
+
+        try {
+            DB::transaction(fn () => app(PostJournalAction::class)->execute($aggregate, 'test', $this->branchId, $this->owner,
+                OperationContext::today(), [['account' => $aggregate->id, 'amount' => 100], ['account' => 'sales', 'amount' => -100]], 'اختبار منع الحساب التجميعي'));
+            $this->fail('Posting to an aggregate account must fail.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString($aggregate->name, $exception->errors()['account'][0]);
+            $this->assertStringContainsString('رقم '.$aggregate->id, $exception->errors()['account'][0]);
+            $this->assertStringContainsString('تجميعي ولا يستقبل قيودًا', $exception->errors()['account'][0]);
+        }
+
+        $this->assertSame($before, DB::table('journal_entries')->count());
+    }
+
+    public function test_order_collection_does_not_offer_an_aggregate_receiving_account(): void
+    {
+        $aggregate = new FinancialAccount(['code' => 'CASH-TEST-GROUP', 'name' => 'صندوق تجميعي تجريبي', 'type' => 'cash', 'branch_id' => $this->branchId]);
+        $aggregate->forceFill(['is_posting' => false, 'is_protected' => false, 'account_group' => 'asset', 'normal_balance' => 'debit'])->save();
+        $order = $this->dispatched();
+        $this->step($order, 'deliver')->assertRedirect();
+
+        $this->get(route('store.orders.show', $order))->assertOk()->assertSee('درج المتجر')
+            ->assertDontSee('صندوق تجميعي تجريبي');
     }
 
     public function test_announcement_text_and_visibility_are_managed_from_site_settings(): void
@@ -248,6 +449,173 @@ class StoreCommerceTest extends SalesTestCase
         $period = app(FinanceReports::class)->period(['branch_id' => $this->branchId, 'from' => OperationContext::today(), 'to' => OperationContext::today()]);
         $this->assertSame(2000, $period['delivery_revenue_minor']);
         $this->assertSame(2300, $period['result_minor']);
+    }
+
+    public function test_courier_can_retain_approved_fee_from_actual_collections_without_false_cash_movement(): void
+    {
+        $order = $this->dispatched();
+        $this->step($order, 'deliver')->assertRedirect();
+        $this->pay($order, 'collect', '55.00', ['received_by' => 'courier'])->assertRedirect();
+        $uuid = (string) Str::uuid();
+        $offset = ['operation_uuid' => $uuid, 'received_by' => 'courier', 'method' => 'offset', 'account_id' => null, 'confirmed' => true];
+        $this->pay($order, 'provider_offset', '12.00', $offset)->assertRedirect();
+        $this->pay($order, 'provider_offset', '12.00', $offset)->assertRedirect();
+        $this->assertSame(0, app(PostJournalAction::class)->balance($this->cash->id));
+        $this->assertSame(4300, app(StoreOrderFinance::class)->balances($order->fresh())['held_minor']);
+        $this->assertSame(0, app(StoreOrderFinance::class)->balances($order->fresh())['provider_due_minor']);
+        $this->assertDatabaseCount('expenses', 1);
+        $this->assertSame(1, DB::table('expense_payments')->count());
+        $this->pay($order, 'provider_offset', '1.00', ['received_by' => 'courier', 'method' => 'offset', 'account_id' => null, 'confirmed' => true])->assertUnprocessable();
+        $this->pay($order, 'remit', '43.00')->assertRedirect();
+        $this->assertSame(4300, app(PostJournalAction::class)->balance($this->cash->id));
+        $this->assertSame('settled', $order->fresh()->settlement_status);
+        $this->assertSame((int) DB::table('journal_lines')->sum('debit_minor'), (int) DB::table('journal_lines')->sum('credit_minor'));
+    }
+
+    public function test_reservation_review_releases_only_proven_stale_reservation_without_reposting_sale(): void
+    {
+        $active = $this->order();
+        $this->step($active, 'confirm')->assertRedirect();
+        $this->assertTrue(app(ReconcileStoreReservations::class)->issues($this->owner)->isEmpty());
+
+        $this->step($active, 'cancel')->assertRedirect();
+        $reservation = $active->reservations()->firstOrFail();
+        $reservation->update(['released_at' => null, 'state' => 'reserved']);
+        $review = app(ReconcileStoreReservations::class)->issues($this->owner);
+        $this->assertSame('releasable', $review->first()['state']);
+        $this->get(route('inventory.review.index'))->assertOk()->assertSee('WEB-'.$active->id);
+        $beforeMovements = DB::table('stock_movements')->count();
+        $this->post(route('store.orders.reconcile-reservations', $active), ['reason' => 'تحرير حجز طلب ملغى بعد مراجعة حالته'])->assertRedirect();
+        $this->assertNotNull($reservation->fresh()->released_at);
+        $this->assertSame($beforeMovements, DB::table('stock_movements')->count());
+        $this->assertDatabaseCount('sale_invoices', 0);
+        $this->post(route('store.orders.reconcile-reservations', $active), ['reason' => 'إعادة طلب التصحيح'])->assertRedirect()->assertSessionHasErrors('reservations');
+        $this->assertDatabaseCount('sale_invoices', 0);
+        $this->assertSame($beforeMovements, DB::table('stock_movements')->count());
+    }
+
+    public function test_delivered_stale_reservation_needs_matching_sale_evidence_before_release(): void
+    {
+        $order = $this->dispatched();
+        $this->step($order, 'deliver')->assertRedirect();
+        $reservation = $order->reservations()->firstOrFail();
+        $reservation->refresh()->update(['released_at' => null, 'state' => 'in_transit']);
+        $action = app(ReconcileStoreReservations::class);
+        $this->assertSame('releasable', $action->issues($this->owner)->first()['state']);
+        $before = DB::table('stock_movements')->count();
+        $this->post(route('store.orders.reconcile-reservations', $order), ['reason' => 'تحرير حجز بيع مثبت بالحركات'])->assertRedirect();
+        $this->assertNotNull($reservation->fresh()->released_at);
+        $this->assertSame($before, DB::table('stock_movements')->count());
+        $this->assertDatabaseCount('sale_invoices', 1);
+
+        $reservation->refresh()->update(['released_at' => null, 'state' => 'in_transit']);
+        $order->refresh()->update(['sale_invoice_id' => null]);
+        $this->assertSame('review', $action->issues($this->owner)->first()['state']);
+    }
+
+    public function test_unified_completion_allows_zero_or_partial_collection_without_false_receipts(): void
+    {
+        $order = $this->dispatched();
+        $this->post(route('store.orders.complete', $order), ['operation_uuid' => (string) Str::uuid(),
+            'version' => $order->version, 'reason' => 'تسليم دون تحصيل فعلي', 'amount' => '0.00'])->assertRedirect();
+        $this->assertDatabaseCount('store_order_payments', 0);
+        $this->assertSame(5500, app(StoreOrderFinance::class)->balances($order->fresh())['due_minor']);
+
+        $next = $this->dispatched();
+        $this->post(route('store.orders.complete', $next), ['operation_uuid' => (string) Str::uuid(),
+            'version' => $next->version, 'reason' => 'تسليم مع تحصيل جزئي فعلي', 'amount' => '10.00',
+            'received_by' => 'store', 'method' => 'cash', 'account_id' => $this->cash->id])->assertRedirect();
+        $this->assertSame(4500, app(StoreOrderFinance::class)->balances($next->fresh())['due_minor']);
+        $this->assertSame(1000, app(PostJournalAction::class)->balance($this->cash->id));
+    }
+
+    public function test_unified_completion_posts_sale_collection_courier_offset_and_actual_remittance_once(): void
+    {
+        $order = $this->dispatched();
+        $request = ['operation_uuid' => (string) Str::uuid(), 'version' => $order->version,
+            'reason' => 'تسليم وتحصيل وتوريد تجريبي موثق', 'amount' => '55.00',
+            'received_by' => 'courier', 'method' => 'cash', 'provider_offset' => true,
+            'remitted_amount' => '43.00', 'remit_account_id' => $this->cash->id, 'remit_method' => 'cash', 'confirmed' => true];
+        $this->post(route('store.orders.complete', $order), $request)->assertRedirect();
+        $this->post(route('store.orders.complete', $order), $request)->assertRedirect();
+        $order->refresh();
+        $this->assertSame('delivered', $order->status);
+        $this->assertDatabaseCount('sale_invoices', 1);
+        $this->assertDatabaseCount('expenses', 1);
+        $this->assertSame(3, $order->payments()->count());
+        $this->assertSame(1, DB::table('expense_payments')->count());
+        $this->assertSame(4300, app(PostJournalAction::class)->balance($this->cash->id));
+        $this->assertSame(0, app(StoreOrderFinance::class)->balances($order)['held_minor']);
+        $this->assertSame(0, app(StoreOrderFinance::class)->balances($order)['due_minor']);
+        $this->assertSame((int) DB::table('journal_lines')->sum('debit_minor'), (int) DB::table('journal_lines')->sum('credit_minor'));
+        $this->assertSame(0, Artisan::call('app:finance-audit', ['--json' => true]), Artisan::output());
+        $this->assertSame(0, Artisan::call('app:sales-audit', ['--json' => true]), Artisan::output());
+        $this->get(route('store.orders.index', ['expense_period' => 'day']))->assertOk()
+            ->assertSee('ملخص أجور التوصيل المعتمدة')->assertSee('12.00');
+    }
+
+    public function test_unified_completion_rolls_back_sale_stock_and_expense_if_collection_account_fails(): void
+    {
+        $order = $this->dispatched();
+        $before = (int) Inventory::where('product_variant_id', $this->variant->id)->value('quantity');
+        $this->postJson(route('store.orders.complete', $order), ['operation_uuid' => (string) Str::uuid(),
+            'version' => $order->version, 'reason' => 'تجربة تراجع كامل بعد خطأ حساب',
+            'amount' => '55.00', 'received_by' => 'store', 'method' => 'cash', 'account_id' => 999999])
+            ->assertUnprocessable();
+        $this->assertSame('dispatched', $order->fresh()->status);
+        $this->assertSame($before, (int) Inventory::where('product_variant_id', $this->variant->id)->value('quantity'));
+        $this->assertDatabaseCount('sale_invoices', 0);
+        $this->assertDatabaseCount('expenses', 0);
+        $this->assertDatabaseCount('store_order_payments', 0);
+    }
+
+    public function test_unified_completion_rolls_back_all_prior_steps_if_final_remittance_fails(): void
+    {
+        $order = $this->dispatched();
+        $before = Inventory::where('product_variant_id', $this->variant->id)->firstOrFail();
+        $this->postJson(route('store.orders.complete', $order), ['operation_uuid' => (string) Str::uuid(),
+            'version' => $order->version, 'reason' => 'فشل توريد بعد القبض والمقاصة',
+            'amount' => '55.00', 'received_by' => 'courier', 'method' => 'cash', 'provider_offset' => true,
+            'remitted_amount' => '43.00', 'remit_account_id' => 999999, 'remit_method' => 'cash', 'confirmed' => true])
+            ->assertUnprocessable();
+        $this->assertSame('dispatched', $order->fresh()->status);
+        $this->assertSame((int) $before->quantity, (int) $before->fresh()->quantity);
+        $this->assertSame((int) $before->reserved_quantity, (int) $before->fresh()->reserved_quantity);
+        $this->assertDatabaseCount('sale_invoices', 0);
+        $this->assertDatabaseCount('expenses', 0);
+        $this->assertDatabaseCount('store_order_payments', 0);
+        $this->assertSame(0, DB::table('expense_payments')->count());
+    }
+
+    public function test_reversing_courier_offset_restores_held_funds_and_provider_due(): void
+    {
+        $order = $this->dispatched();
+        $this->step($order, 'deliver')->assertRedirect();
+        $this->pay($order, 'collect', '55.00', ['received_by' => 'courier'])->assertRedirect();
+        $this->pay($order, 'provider_offset', '12.00', ['received_by' => 'courier', 'method' => 'offset',
+            'account_id' => null, 'confirmed' => true])->assertRedirect();
+        $payment = ExpensePayment::firstOrFail();
+        app(ManageExpenseAction::class)->reversePayment($payment, $this->owner, 'عكس مقاصة لم تحدث فعليًا');
+        $balances = app(StoreOrderFinance::class)->balances($order->fresh());
+        $this->assertSame(5500, $balances['held_minor']);
+        $this->assertSame(1200, $balances['provider_due_minor']);
+        $this->assertSame('pending', $order->fresh()->settlement_status);
+        $this->assertSame(0, app(PostJournalAction::class)->balance($this->cash->id));
+    }
+
+    public function test_order_contact_actions_require_international_whatsapp_number_and_allow_local_call(): void
+    {
+        $order = $this->order();
+        $this->get(route('store.orders.index'))->assertOk()->assertSee('tel:0599000123', false)->assertDontSee('wa.me/599000123', false);
+        $order->update(['phone' => '+970599000123']);
+        $this->get(route('store.orders.show', $order))->assertOk()->assertSee('wa.me/970599000123', false)
+            ->assertSee('tel:+970599000123', false)->assertSee('WEB-'.$order->id);
+        $this->get(route('store.orders.show', ['order' => $order->id, 'quick' => 1]))->assertOk()
+            ->assertSee('store-order-embedded', false)->assertDontSee('sidebar-overlay', false);
+        $this->post(route('store.orders.transition', ['order' => $order->id, 'quick' => 1]), [
+            'operation_uuid' => (string) Str::uuid(), 'version' => $order->version,
+            'action' => 'confirm', 'reason' => 'تأكيد من نافذة الطلبات',
+        ])->assertRedirect(route('store.orders.show', ['order' => $order->id, 'quick' => 1]));
     }
 
     public function test_refusal_charges_original_delivery_even_when_free_without_selling_goods(): void

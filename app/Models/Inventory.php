@@ -15,6 +15,7 @@ class Inventory extends Model
         'quarantined_quantity',
         'quarantined_value_minor',
         'damaged_quantity',
+        'damaged_value_minor',
     ];
 
     public function branch()

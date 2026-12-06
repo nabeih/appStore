@@ -91,6 +91,7 @@ class StoreAssistantTest extends SalesTestCase
         $this->actingAs($cashier)->postJson(route('assistant.ask'), ['question' => 'منتج', 'branch_id' => $other->id])->assertForbidden()->assertDontSee('فرع سري');
         $this->postJson(route('assistant.ask'), ['document_kind' => 'opening', 'document_id' => $entry->id, 'branch_id' => $this->branchId])->assertForbidden()->assertDontSee($entry->number);
         $this->actingAs($this->owner)->postJson(route('assistant.ask'), ['document_kind' => 'opening', 'document_id' => $entry->id, 'branch_id' => $other->id])->assertNotFound()->assertDontSee($entry->number);
+        $this->actingAs($this->owner)->postJson(route('assistant.ask'), ['page' => 'readiness', 'branch_id' => $this->branchId])->assertOk()->assertJsonPath('diagnosis.found', false)->assertJsonPath('context.branch.id', $this->branchId);
     }
 
     public function test_context_contains_only_document_status_and_no_sensitive_model_fields(): void
@@ -98,7 +99,15 @@ class StoreAssistantTest extends SalesTestCase
         $this->stock();
         $entry = OpeningStockEntry::firstOrFail();
         $response = $this->postJson(route('assistant.ask'), ['page' => 'opening', 'document_kind' => 'opening', 'document_id' => $entry->id, 'branch_id' => $this->branchId])->assertOk();
-        $this->assertSame(['kind' => 'opening', 'status' => 'approved'], $response->json('context.document'));
+        $this->assertSame(['kind' => 'opening', 'status' => 'approved', 'number' => $entry->number, 'url' => route('inventory.opening-stock.show', $entry, false)], $response->json('context.document'));
+        $this->assertFalse($response->json('diagnosis.found'));
+        $entry->update(['status' => 'draft']);
+        $blocked = $this->postJson(route('assistant.ask'), ['page' => 'opening', 'document_kind' => 'opening', 'document_id' => $entry->id, 'branch_id' => $this->branchId])->assertOk();
+        $this->assertTrue($blocked->json('diagnosis.found'));
+        $this->assertNotEmpty($blocked->json('diagnosis.steps'));
+        $this->assertNotEmpty($blocked->json('links'));
+        $this->assertIsArray($response->json('diagnosis.steps'));
+        $this->assertSame(route('inventory.opening-stock.show', $entry, false), $response->json('context.document.url'));
         foreach (['unit_cost', 'total_cost', 'password', 'items', 'customers', 'accounts', 'balance_minor'] as $key) {
             $this->assertStringNotContainsString('"'.$key.'"', $response->getContent());
         }

@@ -38,9 +38,14 @@ class ExcelDownload
                 $book .= '<sheet name="'.htmlspecialchars($name, ENT_XML1 | ENT_QUOTES, 'UTF-8').'" sheetId="'.$index.'" r:id="rId'.$index.'"/>';
                 $rels .= '<Relationship Id="rId'.$index.'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'.$index.'.xml"/>';
             }
-            foreach (['[Content_Types].xml' => $types.'</Types>', 'xl/workbook.xml' => $book.'</sheets></workbook>',
-                'xl/_rels/workbook.xml.rels' => $rels.'</Relationships>',
-                '_rels/.rels' => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'] as $name => $xml) {
+            foreach (
+                [
+                    '[Content_Types].xml' => $types.'</Types>',
+                    'xl/workbook.xml' => $book.'</sheets></workbook>',
+                    'xl/_rels/workbook.xml.rels' => $rels.'</Relationships>',
+                    '_rels/.rels' => '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+                ] as $name => $xml
+            ) {
                 if (! $archive->addFromString($name, '<?xml version="1.0" encoding="UTF-8"?>'.$xml)) {
                     throw new RuntimeException('Cannot store workbook metadata.');
                 }
@@ -51,8 +56,11 @@ class ExcelDownload
                 throw new RuntimeException('Cannot finish workbook.');
             }
 
-            return response()->download($path, $filename, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                'Cache-Control' => 'no-store, private', 'X-Content-Type-Options' => 'nosniff'])->deleteFileAfterSend(true);
+            return response()->download($path, $filename, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Cache-Control' => 'no-store, private',
+                'X-Content-Type-Options' => 'nosniff',
+            ])->deleteFileAfterSend(true);
         } finally {
             if (! $success) {
                 if ($opened) {
@@ -88,6 +96,21 @@ class ExcelDownload
         $xml->startElement('sheetView');
         $xml->writeAttribute('workbookViewId', '0');
         $xml->writeAttribute('rightToLeft', '1');
+        $xml->writeAttribute('showGridLines', '1');
+        $xml->startElement('pane');
+        $xml->writeAttribute('ySplit', '1');
+        $xml->writeAttribute('topLeftCell', 'A2');
+        $xml->writeAttribute('activePane', 'bottomLeft');
+        $xml->writeAttribute('state', 'frozen');
+        $xml->endElement();
+        $xml->endElement();
+        $xml->endElement();
+        $xml->startElement('cols');
+        $xml->startElement('col');
+        $xml->writeAttribute('min', '1');
+        $xml->writeAttribute('max', '64');
+        $xml->writeAttribute('width', '22');
+        $xml->writeAttribute('customWidth', '1');
         $xml->endElement();
         $xml->endElement();
         $xml->startElement('sheetData');
@@ -112,6 +135,7 @@ class ExcelDownload
                     }
                     $xml->writeElement('v', $number);
                 } elseif ($value !== null) {
+                    $value = is_string($value) ? DatePresentation::fromIsoString($value) ?? $value : $value;
                     $xml->writeAttribute('t', 'inlineStr');
                     $xml->startElement('is');
                     $xml->startElement('t');
@@ -125,6 +149,11 @@ class ExcelDownload
             $xml->endElement();
             $xml->flush();
         }
+        $xml->endElement();
+        $xml->startElement('pageSetup');
+        $xml->writeAttribute('orientation', 'landscape');
+        $xml->writeAttribute('fitToWidth', '1');
+        $xml->writeAttribute('fitToHeight', '0');
         $xml->endElement();
         $xml->endElement();
         $xml->endDocument();

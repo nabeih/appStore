@@ -29,6 +29,7 @@
     @stack('styles')
     <link rel="stylesheet" href="{{ asset('assets/admin/css/mobile-documents.css') }}">
     <link rel="stylesheet" href="{{ asset('assets/admin/css/guidance.css') }}">
+    <link rel="stylesheet" href="{{ asset('assets/admin/css/date-picker.css') }}">
     <x-validation-feedback />
 </head>
 
@@ -70,6 +71,7 @@
     <script src="{{ asset('assets/admin/js/pages/search/products.js') }}" defer></script>
     <script src="{{ asset('assets/admin/js/pages/search/visual.js') }}" defer></script>
     <script src="{{ asset('assets/admin/js/pages/store/alerts.js') }}" defer></script>
+    <script src="{{ asset('assets/admin/js/date-picker.js') }}" defer></script>
     @stack('scripts')
 </body>
 

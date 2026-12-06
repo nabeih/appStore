@@ -41,9 +41,14 @@ class StoreAdminController extends Controller
         abort_unless(app(StoreContext::class)->installed(), 503);
         $model = $content->model($type);
         $entry = $record ? $model->newQuery()->findOrFail($record) : ($type === 'settings' ? $model->newQuery()->find(1) ?? $model : $model);
+        $products = in_array($type, ['products', 'offers'], true) ? Product::orderBy('name')->get(['id', 'name', 'code']) : collect();
+        $selectedProductId = (int) old('product_id', $type === 'products' ? ($entry->product_id ?? 0) : 0);
+        $selectedProduct = $type === 'products' && $selectedProductId
+            ? Product::with(['variants.color', 'images'])->find($selectedProductId)
+            : null;
 
         return view('store.admin.content.form', ['entry' => $entry, 'type' => $type, 'title' => $content::TITLES[$type],
-            'products' => in_array($type, ['products', 'offers'], true) ? Product::orderBy('name')->get(['id', 'name', 'code']) : collect(),
+            'products' => $products, 'selectedProduct' => $selectedProduct,
             'sections' => StoreSection::orderBy('sort_order')->get(['id', 'name']),
             'zones' => DeliveryZone::orderBy('name')->get(['id', 'name']), 'branches' => Branch::where('is_active', true)->get(['id', 'name']),
             'categories' => Category::orderBy('name')->get(['id', 'name'])]);

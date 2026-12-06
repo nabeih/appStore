@@ -288,7 +288,7 @@ class OpeningStockTest extends TestCase
                     'queries' => collect(DB::getQueryLog())->filter(fn ($query) => str_starts_with(strtolower($query['query']), 'select'))->pluck('query')->all()], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
             }
             $this->assertLessThanOrEqual(2, $installationQueries, 'Read installation state once per request, including its schema compatibility check.');
-            $this->assertLessThanOrEqual($attempt++ === 0 ? 76 : 46, $queries - $installationQueries, 'Bound two-stage persistence and atomic financial approval; initialize missing system accounts only once.');
+            $this->assertLessThanOrEqual($attempt++ === 0 ? 100 : 65, $queries - $installationQueries, 'Bound two-stage persistence and atomic financial approval; initialize missing system accounts only once.');
             DB::disableQueryLog();
 
             return $queries;

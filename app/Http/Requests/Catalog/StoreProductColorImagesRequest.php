@@ -14,7 +14,7 @@ class StoreProductColorImagesRequest extends FormRequest
     public function rules(): array
     {
         return ['images' => ['required', 'array', 'list', 'min:1', 'max:20'],
-            'images.*' => ['required', 'array:color_id,image'], 'images.*.color_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'images.*' => ['required', 'array:color_id,image'], 'images.*.color_id' => ['required', 'integer', 'min:1'],
             'images.*.image' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:4096']];
     }
 

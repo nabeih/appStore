@@ -20,6 +20,8 @@ use Tests\TestCase;
 
 class CleanInstallationJourneyTest extends TestCase
 {
+    private const MIGRATION_ACCOUNTS = ['supplier_receivables', 'compensation_revenue', 'cash_rounding_income', 'cash_rounding_expense', 'damaged_inventory'];
+
     protected function setUp(): void
     {
         if (getenv('APPSTORE_CLEAN_INSTALL') !== '1') {
@@ -46,8 +48,12 @@ class CleanInstallationJourneyTest extends TestCase
 
     public function test_official_installation_and_documented_zero_and_positive_account_openings(): void
     {
-        foreach (['users', 'roles', 'permissions', 'branches', 'financial_accounts', 'journal_entries', 'journal_lines'] as $table) {
+        foreach (['users', 'roles', 'permissions', 'branches', 'journal_entries', 'journal_lines'] as $table) {
             $this->assertDatabaseCount($table, 0);
+        }
+        $this->assertDatabaseCount('financial_accounts', count(self::MIGRATION_ACCOUNTS));
+        foreach (self::MIGRATION_ACCOUNTS as $code) {
+            $this->assertDatabaseHas('financial_accounts', ['code' => $code, 'is_active' => true, 'is_posting' => true]);
         }
         $this->assertDatabaseCount('application_installations', 1);
         $this->assertDatabaseHas('application_installations', ['id' => 1, 'status' => 'unprepared']);
@@ -66,7 +72,7 @@ class CleanInstallationJourneyTest extends TestCase
         $this->postJson(route('setup.store'), array_replace($registration, ['setup_token' => str_repeat('x', 64)]))
             ->assertUnprocessable()->assertJsonValidationErrors('setup_token');
         $this->assertDatabaseCount('users', 0);
-        $this->assertDatabaseCount('financial_accounts', 0);
+        $this->assertDatabaseCount('financial_accounts', count(self::MIGRATION_ACCOUNTS));
         $this->post(route('setup.store'), $registration)->assertRedirect(route('onboarding.branch'));
         $owner = User::firstOrFail();
         $this->assertAuthenticatedAs($owner);
@@ -80,7 +86,10 @@ class CleanInstallationJourneyTest extends TestCase
         foreach (array_keys(ManageFinancialAccountsAction::SYSTEM) as $code) {
             $this->assertDatabaseHas('financial_accounts', ['code' => $code, 'is_active' => true, 'is_posting' => true]);
         }
-        $this->assertDatabaseCount('financial_accounts', count(ManageFinancialAccountsAction::SYSTEM));
+        foreach (['delivery_revenue', 'courier_receivables'] as $code) {
+            $this->assertDatabaseHas('financial_accounts', ['code' => $code, 'is_active' => true, 'is_posting' => true]);
+        }
+        $this->assertDatabaseCount('financial_accounts', count(ManageFinancialAccountsAction::SYSTEM) + 2);
         $this->assertDatabaseHas('application_installations', ['id' => 1, 'status' => 'completed', 'owner_id' => $owner->id, 'token_hash' => null]);
         Storage::disk('installation_tokens')->assertMissing($delivery);
         $this->get(route('setup.show'))->assertNotFound();

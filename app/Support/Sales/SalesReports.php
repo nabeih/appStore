@@ -6,6 +6,8 @@ use App\Actions\Search\SearchTerm;
 use App\Models\Branch;
 use App\Models\Customer;
 use App\Models\CustomerReceipt;
+use App\Models\IndependentDebt;
+use App\Models\IndependentDebtCollection;
 use App\Models\SaleExchange;
 use App\Models\SaleInvoice;
 use App\Models\SaleReturn;
@@ -129,7 +131,16 @@ class SalesReports
             SaleReturn::class => route('sales.returns.show', $id),
             SaleExchange::class => route('sales.exchanges.show', $id),
             CustomerReceipt::class => route('customers.receipts.show', $id),
+            IndependentDebt::class => route('finance.independent-debts.show', $id),
+            IndependentDebtCollection::class => self::independentDebtCollectionUrl($id),
             default => null,
         };
+    }
+
+    private static function independentDebtCollectionUrl(int $id): ?string
+    {
+        $debtId = IndependentDebtCollection::whereKey($id)->value('independent_debt_id');
+
+        return $debtId ? route('finance.independent-debts.show', $debtId) : null;
     }
 }

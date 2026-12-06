@@ -37,10 +37,13 @@ class ProgressiveOperation
 
     public static function openingRules(): array
     {
-        return ['progressive_opening' => ['sometimes', 'array:counted_at,evidence,confirmed'],
+        return ['progressive_opening' => ['sometimes', 'array:kind,counted_at,evidence,confirmed,physical_counts'],
+            'progressive_opening.kind' => ['sometimes', 'in:snapshot,late_unrecorded'],
             'progressive_opening.counted_at' => ['required_with:progressive_opening', 'date'],
             'progressive_opening.evidence' => ['required_with:progressive_opening', 'string', 'min:5', 'max:2000'],
-            'progressive_opening.confirmed' => ['sometimes', 'required_with:progressive_opening', 'accepted']];
+            'progressive_opening.confirmed' => ['sometimes', 'required_with:progressive_opening', 'accepted'],
+            'progressive_opening.physical_counts' => ['sometimes', 'array'],
+            'progressive_opening.physical_counts.*' => ['required', 'integer', 'min:0', 'max:4294967295']];
     }
 
     public function activation(int $branchId): ?AuditEvent
@@ -352,6 +355,17 @@ class ProgressiveOperation
         Validator::make($data, self::openingRules())->validate();
         $declaration = $data['progressive_opening'] ?? [];
         $cutover = CarbonImmutable::parse($activation->data['cutover_at']);
+        if (($declaration['kind'] ?? 'snapshot') === 'late_unrecorded') {
+            $countedAt = filled($declaration['counted_at'] ?? null) ? CarbonImmutable::parse($declaration['counted_at']) : null;
+            if (empty($declaration['confirmed']) || mb_strlen(trim($declaration['evidence'] ?? '')) < 5 || ! $countedAt
+                || $countedAt->lessThan($cutover) || $countedAt->greaterThan(now())
+                || $data['opening_date'] !== OperationContext::today()
+                || $countedAt->setTimezone(config('sales.timezone', 'Asia/Hebron'))->toDateString() !== $data['opening_date']) {
+                $this->fail(['أدخل البضاعة القديمة غير المسجلة بتاريخ جرد اليوم، مع وقت الجرد الحقيقي ومرجع يثبت مصدر الكمية؛ لا يُقبل تاريخ بأثر رجعي أو بعد الوقت الحالي.']);
+            }
+
+            return;
+        }
         if (empty($declaration['confirmed']) || empty($declaration['counted_at']) || mb_strlen(trim($declaration['evidence'] ?? '')) < 5
             || CarbonImmutable::parse($declaration['counted_at'])->greaterThan($cutover)
             || $data['opening_date'] > $cutover->setTimezone(config('sales.timezone', 'Asia/Hebron'))->toDateString()

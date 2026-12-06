@@ -12,6 +12,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Finance\ExpenseRequest;
 use App\Http\Requests\Finance\FinancePaymentRequest;
 use App\Http\Requests\Search\SearchRequest;
+use App\Models\Branch;
 use App\Models\Expense;
 use App\Models\ExpensePayment;
 use App\Models\FinancialAccount;
@@ -34,6 +35,7 @@ class ExpenseController extends Controller
             'to' => ['required', 'date_format:Y-m-d', 'after_or_equal:from']]);
         $report = $reports->build($request->user(), (int) $filters['branch_id'], $filters['from'], $filters['to']);
         $completeness = app(FinanceReports::class)->completeness([(int) $filters['branch_id']]);
+        $branchName = Branch::query()->whereKey((int) $filters['branch_id'])->value('name') ?? '??? ????';
         if ($request->query('export') === 'xlsx') {
             $rows = array_map(fn (array $row): array => [$row['category'], Money::format($row['expenses_minor']),
                 Money::format($row['cash_paid_minor'])], $report['rows']);

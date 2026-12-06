@@ -1,5 +1,5 @@
 <section class="sale-panel" data-period-profitability>
-    <header class="sale-header"><h2>نتيجة الفترة التشغيلية</h2><a class="btn btn-outline" href="{{ route('finance.treasury.index', $periodFilters + ['export' => 1]) }}">تصدير تقرير الفترة JSON</a></header>
+    <header class="sale-header"><h2>نتيجة الفترة التشغيلية</h2><a class="btn btn-outline" href="{{ route('finance.treasury.index', $periodFilters + ['export' => 1]) }}">تنزيل تقرير الفترة Excel</a></header>
     <p class="sale-muted">من {{ $periodFilters['from'] }} إلى {{ $periodFilters['to'] }}، للفرع المحدد. التحصيل والسداد والتحويل وأموال المالك لا تنشئ إيرادًا أو مصروفًا جديدًا.</p>
     <div class="sale-summary">
         <div>صافي المبيعات<strong>{{ \App\Support\Sales\Money::format($period['net_sales_minor']) }} ₪</strong></div>

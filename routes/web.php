@@ -22,10 +22,12 @@ use App\Http\Controllers\Web\Finance\ChartOfAccountsController;
 use App\Http\Controllers\Web\Finance\ExpenseController;
 use App\Http\Controllers\Web\Finance\FinanceReviewController;
 use App\Http\Controllers\Web\Finance\FinancialAccountController;
+use App\Http\Controllers\Web\Finance\IndependentDebtController;
 use App\Http\Controllers\Web\Finance\TreasuryController;
 use App\Http\Controllers\Web\Guidance\AssistantController;
 use App\Http\Controllers\Web\Inventory\DocumentCorrectionController;
 use App\Http\Controllers\Web\Inventory\InventoryController;
+use App\Http\Controllers\Web\Inventory\InventoryDamageController;
 use App\Http\Controllers\Web\Inventory\OpeningStock\OpeningImportController;
 use App\Http\Controllers\Web\Inventory\OpeningStock\OpeningStockCatalogController;
 use App\Http\Controllers\Web\Inventory\OpeningStock\OpeningStockController;
@@ -93,6 +95,7 @@ Route::middleware(['auth', 'auth.session', 'active.user', 'first.branch'])->grou
         Route::put('/users/{user}/password', [AccessController::class, 'resetEmployeePassword'])->whereNumber('user')->middleware(['can:access.users.manage', 'throttle:10,1'])->name('users.password');
         Route::get('/users', [AccessController::class, 'users'])->middleware('can:access.users.manage')->name('users.index');
         Route::put('/users/{user}/role', [AccessController::class, 'assign'])->whereNumber('user')->middleware(['can:access.users.manage', 'throttle:30,1'])->name('users.assign');
+        Route::put('/users/{user}/owner-status', [AccessController::class, 'ownerStatus'])->whereNumber('user')->middleware(['can:access.users.manage', 'throttle:5,1'])->name('users.owner-status');
     });
     Route::post('/search/products/codes', [ProductSearchController::class, 'codes'])->middleware(['can:catalog.search', 'can:inventory.view', 'throttle:60,1'])->name('search.products.codes');
     Route::post('/search/products/visual', [ProductSearchController::class, 'visual'])->middleware(['can:catalog.search', 'can:inventory.view', 'throttle:5,1'])->name('search.products.visual');
@@ -136,6 +139,7 @@ Route::middleware(['auth', 'auth.session', 'active.user', 'first.branch'])->grou
         Route::post('/receipts/preview', [CustomerReceiptController::class, 'preview'])->middleware('can:sales.collect')->name('receipts.preview');
         Route::get('/receipts/{receipt}', [CustomerReceiptController::class, 'show'])->whereNumber('receipt')->name('receipts.show');
         Route::post('/receipts/{receipt}/reverse', [CustomerReceiptController::class, 'reverse'])->whereNumber('receipt')->name('receipts.reverse');
+        Route::get('/{customer}/independent-debts/create', [IndependentDebtController::class, 'createCustomer'])->whereNumber('customer')->middleware('can:finance.transition_review')->name('independent-debts.create');
         Route::get('/{customer}/credits', [CustomerController::class, 'credits'])->middleware('can:sales.collect')->whereNumber('customer')->name('credits');
         Route::get('/{customer}', [CustomerController::class, 'show'])->whereNumber('customer')->withTrashed()->name('show');
         Route::put('/{customer}', [CustomerController::class, 'update'])->whereNumber('customer')->name('update');
@@ -160,6 +164,13 @@ Route::middleware(['auth', 'auth.session', 'active.user', 'first.branch'])->grou
     Route::post('/finance/treasury/{document}/reverse', [TreasuryController::class, 'reverse'])->middleware('can:finance.reverse')->whereNumber('document')->name('finance.treasury.reverse');
     Route::post('/finance/cash-counts', [TreasuryController::class, 'count'])->middleware('can:finance.reconcile')->name('finance.counts.store');
     Route::post('/finance/cash-counts/{count}/settle', [TreasuryController::class, 'settle'])->middleware('can:finance.reconcile')->whereNumber('count')->name('finance.counts.settle');
+    Route::post('/finance/independent-debts', [IndependentDebtController::class, 'store'])->middleware(['can:finance.transition_review', 'throttle:20,1'])->name('finance.independent-debts.store');
+    Route::get('/finance/independent-debts/{debt}', [IndependentDebtController::class, 'show'])->whereNumber('debt')->name('finance.independent-debts.show');
+    Route::post('/finance/independent-debts/{debt}/review', [IndependentDebtController::class, 'review'])->whereNumber('debt')->middleware(['can:finance.transition_review', 'throttle:20,1'])->name('finance.independent-debts.review');
+    Route::post('/finance/independent-debts/{debt}/approve', [IndependentDebtController::class, 'approve'])->whereNumber('debt')->middleware(['can:finance.transition_review', 'throttle:10,1'])->name('finance.independent-debts.approve');
+    Route::post('/finance/independent-debts/{debt}/collections', [IndependentDebtController::class, 'collect'])->whereNumber('debt')->middleware(['can:finance.treasury.manage', 'throttle:20,1'])->name('finance.independent-debts.collect');
+    Route::post('/finance/independent-debts/{debt}/reverse', [IndependentDebtController::class, 'reverse'])->whereNumber('debt')->middleware(['can:finance.reverse', 'throttle:10,1'])->name('finance.independent-debts.reverse');
+    Route::post('/finance/independent-debt-collections/{collection}/reverse', [IndependentDebtController::class, 'reverseCollection'])->whereNumber('collection')->middleware(['can:finance.reverse', 'throttle:10,1'])->name('finance.independent-debt-collections.reverse');
     Route::get('/finance/transition', [FinanceReviewController::class, 'index'])->middleware(['can:finance.transition_review', 'can:sales.view_cost'])->name('finance.transition.index');
     Route::post('/finance/transition/preview', [FinanceReviewController::class, 'preview'])->middleware(['can:finance.transition_review', 'can:sales.view_cost', 'throttle:30,1'])->name('finance.transition.preview');
     Route::post('/finance/transition/post', [FinanceReviewController::class, 'post'])->middleware(['can:finance.transition_review', 'can:sales.view_cost', 'throttle:10,1'])->name('finance.transition.post');
@@ -185,7 +196,10 @@ Route::middleware(['auth', 'auth.session', 'active.user', 'first.branch'])->grou
     Route::delete('/catalog/products/{product}/swatches/{color}', [FabricSwatchController::class, 'destroy'])->whereNumber(['product', 'color'])->name('catalog.swatches.destroy');
     Route::get('catalog/products/{product}/color-images', [ProductColorImageController::class, 'index'])->whereNumber('product')->name('catalog.product-images.index');
     Route::post('catalog/products/{product}/color-images', [ProductColorImageController::class, 'store'])->middleware('can:inventory.manage_catalog')->whereNumber('product')->name('catalog.product-images.store');
+    Route::post('catalog/products/{product}/color-images/{image}', [ProductColorImageController::class, 'update'])->middleware('can:inventory.manage_catalog')->whereNumber(['product', 'image'])->name('catalog.product-images.update');
+    Route::delete('catalog/products/{product}/color-images/{image}', [ProductColorImageController::class, 'destroy'])->middleware('can:inventory.manage_catalog')->whereNumber(['product', 'image'])->name('catalog.product-images.destroy');
     Route::prefix('suppliers')->name('suppliers.')->middleware(['can:sales.view_cost', 'can:purchases.view'])->group(function () {
+        Route::get('/{supplier}/independent-debts/create', [IndependentDebtController::class, 'createSupplier'])->whereNumber('supplier')->middleware('can:finance.transition_review')->name('independent-debts.create');
         Route::get('/{supplier}/debts/create', [SupplierDebtSettlementController::class, 'create'])->whereNumber('supplier')->middleware('can:finance.transition_review')->name('debts.create');
         Route::post('/{supplier}/debts', [SupplierDebtSettlementController::class, 'store'])->whereNumber('supplier')->middleware('can:finance.transition_review')->name('debts.store');
         Route::get('/debts/{settlement}', [SupplierDebtSettlementController::class, 'show'])->whereNumber('settlement')->name('debts.show');
@@ -234,6 +248,10 @@ Route::middleware(['auth', 'auth.session', 'active.user', 'first.branch'])->grou
     });
 
     Route::get('/inventory', [InventoryController::class, 'index'])->middleware('can:inventory.view')->name('inventory.index');
+    Route::get('/inventory/damage', [InventoryDamageController::class, 'index'])->middleware(['can:inventory.view', 'can:sales.view_cost'])->name('inventory.damage.index');
+    Route::post('/inventory/damage', [InventoryDamageController::class, 'store'])->middleware(['can:inventory.correct_setup', 'can:sales.view_cost', 'throttle:20,1'])->name('inventory.damage.store');
+    Route::post('/inventory/damage/{damageCase}/process', [InventoryDamageController::class, 'process'])->whereNumber('damageCase')->middleware(['can:inventory.correct_setup', 'can:sales.view_cost', 'throttle:20,1'])->name('inventory.damage.process');
+    Route::post('/inventory/damage-events/{damageEvent}/reverse', [InventoryDamageController::class, 'reverse'])->whereNumber('damageEvent')->middleware(['can:inventory.correct_setup', 'can:finance.reverse', 'throttle:10,1'])->name('inventory.damage.reverse');
     Route::get('/inventory/document-corrections/{kind}/{document}/{item}', [DocumentCorrectionController::class, 'show'])->whereIn('kind', ['opening', 'purchase'])->whereNumber(['document', 'item'])->middleware('can:sales.view_cost')->name('inventory.document-corrections.show');
     Route::post('/inventory/document-corrections/{kind}/{document}/{item}', [DocumentCorrectionController::class, 'store'])->whereIn('kind', ['opening', 'purchase'])->whereNumber(['document', 'item'])->middleware('can:sales.view_cost')->name('inventory.document-corrections.store');
     Route::get('/inventory/products/{product}', [ProductDetailsController::class, 'show'])->whereNumber('product')->middleware('can:inventory.view')->name('inventory.products.show');
@@ -263,4 +281,7 @@ Route::middleware(['auth', 'auth.session', 'active.user', 'first.branch'])->grou
     Route::view('/design-preview', 'index')->name('design.preview');
     Route::get('dashboard', [DashboardController::class, 'index'])->name('dashboard.index');
 
+    Route::fallback(function () {
+        return response()->view('errorURL', [], 404);
+    });
 });

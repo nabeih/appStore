@@ -143,4 +143,13 @@ class ReadinessExcelTest extends TestCase
         }
         $this->assertSame('-2.50', (string) $this->cell($sheet, 'F1')->xpath('./*[local-name()="v"]')[0]);
     }
+
+    public function test_iso_date_cells_are_presented_in_the_store_date_format(): void
+    {
+        $response = app(ExcelDownload::class)->download('dates.xlsx', ['تواريخ' => [['2026-10-30', '2028-02-29']]]);
+        $sheet = $this->sheets($response)[0];
+
+        $this->assertStringContainsString('30/10/2026', $this->cell($sheet, 'A1')->asXML());
+        $this->assertStringContainsString('29/02/2028', $this->cell($sheet, 'B1')->asXML());
+    }
 }

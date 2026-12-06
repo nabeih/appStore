@@ -93,6 +93,7 @@ class OpeningStockController extends Controller
     public function updateDraft(Request $request, OpeningStockEntry $entry, ManageOpeningDraftAction $manage): JsonResponse
     {
         $data = $request->validate(['version' => ['required', 'integer', 'min:1'], 'action' => ['nullable', 'in:cancel'], 'reason' => ['nullable', 'string', 'max:500'],
+            'opening_date' => ['sometimes', 'date_format:Y-m-d', 'before_or_equal:today'],
             'rows' => ['required_unless:action,cancel', 'array', 'list', 'min:1', 'max:300'], 'rows.*.id' => ['required', 'integer', 'min:1', 'distinct'],
             'rows.*.quantity' => ['required', 'integer', 'min:1', 'max:1000000'], 'rows.*.cost' => ['required', 'regex:/\A\d{1,7}(?:\.\d{1,2})?\z/']]);
         $manage->update($entry, $data, $request->user());

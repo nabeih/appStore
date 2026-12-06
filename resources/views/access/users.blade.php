@@ -14,7 +14,15 @@
 @if($employee->is_active && $employee->role?->is_active)<ul>@foreach($employee->role->permissions as $permission)<li>{{ $permission->display_name }}</li>@endforeach</ul>
 @else<p>لا توجد صلاحيات فعالة لهذا الحساب.</p>@endif
 </details>
-@if($employee->role?->name === 'sales_owner' || $employee->id === auth()->id() || array_diff($employee->role?->permissions->pluck('name')->all() ?? [], $grantable) !== [])
+@if($employee->role?->name === 'sales_owner' && $employee->id !== auth()->id() && auth()->user()->role?->name === 'sales_owner')
+<p>هذا حساب مالك آخر. يلزم التحقق من كلمتي مرور المالكين عند التجميد.</p>
+<form method="post" action="{{ route('access.users.owner-status', $employee) }}">@csrf @method('PUT')
+<input type="hidden" name="active" value="{{ $employee->is_active ? 0 : 1 }}">
+<label>كلمة مرورك الحالية<input type="password" name="current_password" required autocomplete="current-password"></label>
+@if($employee->is_active)<label>كلمة مرور المالك المستهدف<input type="password" name="target_password" required autocomplete="off"></label>@endif
+<button class="btn btn-outline" type="submit">{{ $employee->is_active ? 'تجميد الحساب' : 'تفعيل الحساب' }}</button>
+</form>
+@elseif($employee->role?->name === 'sales_owner' || $employee->id === auth()->id() || array_diff($employee->role?->permissions->pluck('name')->all() ?? [], $grantable) !== [])
 <p>هذا الحساب محمي من التعديل عبر هذه الشاشة.</p>
 @else
 <p><a class="btn btn-outline" href="{{ route('access.users.edit', $employee) }}">تعديل البيانات أو إعادة تعيين كلمة المرور</a></p>

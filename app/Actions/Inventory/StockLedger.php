@@ -104,18 +104,18 @@ class StockLedger
         $quantityField = match ($bucket) {
             'available' => 'quantity', 'quarantine' => 'quarantined_quantity', 'damaged' => 'damaged_quantity'
         };
-        $valueField = $bucket === 'available' ? 'value_minor' : 'quarantined_value_minor';
+        $valueField = match ($bucket) {
+            'available' => 'value_minor', 'quarantine' => 'quarantined_value_minor', 'damaged' => 'damaged_value_minor'
+        };
         $oldValue = $bucket === 'available' ? $this->value($stock) : (int) $stock->$valueField;
         $newQuantity = (int) $stock->$quantityField + $quantity;
         $newValue = Money::add($oldValue, $value);
         if ($newQuantity < 0 || ($bucket === 'available' && $newQuantity < (int) ($stock->reserved_quantity ?? 0))
-            || $newQuantity > 4294967295 || $newValue < 0 || ($newQuantity === 0 && $newValue !== 0 && $bucket !== 'damaged')) {
+            || $newQuantity > 4294967295 || $newValue < 0 || ($newQuantity === 0 && $newValue !== 0)) {
             throw ValidationException::withMessages(['rows' => 'لا يمكن ترحيل حركة تجعل كمية أو قيمة المخزون غير صحيحة.']);
         }
         $changes = [$quantityField => $newQuantity];
-        if ($bucket !== 'damaged') {
-            $changes[$valueField] = $newValue;
-        }
+        $changes[$valueField] = $newValue;
         if ($bucket === 'available') {
             $changes['average_cost'] = Money::format($newQuantity ? Money::ratio($newValue, 1, $newQuantity) : 0);
         }

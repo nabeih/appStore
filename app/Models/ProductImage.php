@@ -14,9 +14,16 @@ class ProductImage extends Model
         'color_id',
         'image_path',
         'thumbnail_path',
+        'is_primary',
+        'sort_order',
     ];
 
     protected $appends = ['url', 'thumbnail_url', 'optimized_url'];
+
+    protected function casts(): array
+    {
+        return ['is_primary' => 'boolean', 'sort_order' => 'integer'];
+    }
 
     public function getUrlAttribute(): string
     {

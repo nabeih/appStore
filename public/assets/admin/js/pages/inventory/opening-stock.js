@@ -98,7 +98,22 @@
             } catch (error) { if (error.name !== 'AbortError') report(error); }
         }, 300);
     }
-    const blank = data => ({ id: newUuid(), name: '', code: '', category_id: '', color_id: '', size_id: '', qty: '', cost: '', price: '', minimum_selling_price: '', ...data });
+    const blank = data => ({ id: newUuid(), name: '', code: '', category_id: '', color_id: '', size_id: '', qty: '', physical_count: '', cost: '', price: '', minimum_selling_price: '', ...data });
+    const isProgressive = () => (config.progressiveBranchIds || []).map(String).includes(el('openingStockBranch').value);
+    function updateProgressiveFields() {
+        const progressive = isProgressive();
+        const declaration = el('osProgressiveDeclaration');
+        declaration.hidden = !progressive;
+        if (progressive) {
+            declaration.open = true;
+            const counted = declaration.querySelector('[data-progressive-counted]');
+            if (!counted.value) {
+                const local = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
+                counted.value = local.toISOString().slice(0, 16);
+            }
+        }
+        document.querySelectorAll('[data-physical-column]').forEach(column => { column.hidden = !progressive; });
+    }
     const hasData = row => ['name', 'code', 'qty', 'cost', 'price'].some(key => String(row[key]).trim() !== '');
     const options = (items, selected = '', multiple = false) => `${multiple ? '' : '<option value="">اختر...</option>'}${items.map(item => `<option value="${item.id}" ${String(selected) === String(item.id) ? 'selected' : ''}>${escape(item.name)}</option>`).join('')}`;
 
@@ -166,10 +181,12 @@
             <td data-label="اسم المنتج"><input aria-label="اسم المنتج السطر ${index + 1}" data-id="${row.id}" data-field="name" data-validation-field="rows.${rows.filter(hasData).indexOf(row)}.name" maxlength="200" value="${escape(row.name)}"></td>
             ${[['category_id', 'categories', 'التصنيف'], ['color_id', 'colors', 'اللون'], ['size_id', 'sizes', 'المقاس']].map(([field, list, label]) => `<td data-label="${label}"><select aria-label="${label} السطر ${index + 1}" data-id="${row.id}" data-field="${field}" data-validation-field="rows.${rows.filter(hasData).indexOf(row)}.${field}">${options(catalog[list], row[field])}</select></td>`).join('')}
             ${[['qty', 'الكمية'], ['cost', 'تكلفة الوحدة'], ['price', 'سعر البيع'], ...(config.canManageMinimum ? [['minimum_selling_price', 'الحد الأدنى']] : [])].map(([field, label]) => `<td data-label="${label}"><input type="number" aria-label="${label} السطر ${index + 1}" min="${field === 'qty' ? 1 : 0}" max="${field === 'qty' ? 1000000 : 9999999.99}" step="${field === 'qty' ? 1 : '0.01'}" data-id="${row.id}" data-field="${field}" data-validation-field="rows.${rows.filter(hasData).indexOf(row)}.${field}" value="${escape(row[field])}"></td>`).join('')}
+            <td data-physical-column hidden><input type="number" aria-label="العدد الموجود فعليًا بعد جرد السطر ${index + 1}" min="0" step="1" data-id="${row.id}" data-field="physical_count" data-validation-field="rows.${rows.filter(hasData).indexOf(row)}.physical_count" value="${escape(row.physical_count)}" placeholder="للصنف المسجل سابقًا"></td>
             <td><button type="button" class="btn btn-outline btn-sm" data-remove="${row.id}" aria-label="حذف السطر ${index + 1}">✕</button></td>
         </tr>`).join('');
         if (!rows.length) body.innerHTML = '<tr data-opening-empty><td colspan="12">لا توجد أصناف مدخلة <button type="button" class="btn btn-outline" data-add-empty-row>إضافة سطر</button></td></tr>';
         el('quickStockRowCount').textContent = `${rows.filter(hasData).length} سطر من أصل ${rows.length} — الحد الأقصى 300`;
+        updateProgressiveFields();
         refreshColorImages();
     }
     function fillExistingPrice(row) {
@@ -214,7 +231,9 @@
         rows = rows.filter(row => row.id !== remove.dataset.remove);
         invalidate(); render();
     });
-    ['openingStockBranch', 'openingStockDate', 'openingStockNotes'].forEach(id => el(id).addEventListener('input', invalidate));
+    ['openingStockBranch', 'openingStockDate', 'openingStockNotes'].forEach(id => el(id).addEventListener('input', () => { updateProgressiveFields(); invalidate(); }));
+    el('osProgressiveDeclaration').addEventListener('input', invalidate);
+    el('osProgressiveDeclaration').addEventListener('change', invalidate);
     el('osAddRow').addEventListener('click', () => {
         if (rows.length >= 300) return errors(['الحد الأقصى 300 سطر للمستند الواحد.']);
         rows.push(blank()); invalidate(); render();
@@ -339,15 +358,16 @@
         const form = new FormData();
         const data = { client_uuid: clientUuid, branch_id: el('openingStockBranch').value, opening_date: el('openingStockDate').value, notes: el('openingStockNotes').value.trim(), rows: [], image_rows: [] };
         const declaration = document.getElementById('osProgressiveDeclaration');
-        if (declaration?.querySelector('[data-progressive-confirmed]')?.checked) {
+        if (isProgressive() && declaration?.querySelector('[data-progressive-confirmed]')?.checked) {
             const counted = declaration.querySelector('[data-progressive-counted]').value;
-            data.progressive_opening = { counted_at: counted ? new Date(counted).toISOString() : '', evidence: declaration.querySelector('[data-progressive-evidence]').value, confirmed: true };
+            data.progressive_opening = { kind: 'late_unrecorded', counted_at: counted ? new Date(counted).toISOString() : '', evidence: declaration.querySelector('[data-progressive-evidence]').value, confirmed: true };
         }
         let imageBytes = 0;
         const attached = new Set();
         renderColorImages();
         filled.forEach((row, index) => {
             data.rows.push(Object.fromEntries(['name', 'code', 'category_id', 'color_id', 'size_id', 'qty', 'cost', 'price'].map(key => [key, String(row[key]).trim()])));
+            if (row.physical_count !== '') data.rows[index].physical_count = String(row.physical_count).trim();
             if (config.canManageMinimum && row.minimum_selling_price !== undefined && row.minimum_selling_price !== '') data.rows[index].minimum_selling_price = String(row.minimum_selling_price).trim();
             const key = currentImageKeys.get(row.id);
             const image = colorFiles.get(key);

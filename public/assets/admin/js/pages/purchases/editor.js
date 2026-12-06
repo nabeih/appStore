@@ -339,7 +339,7 @@
             if (current.signal.aborted) return;
             selectedProduct = { ...data.product, ...data.data[0], product_id: data.product.product_id, name: data.product.name };
             document.getElementById('purchase-variants-code').textContent = `${data.product.code} — ${data.data.length} تركيبة متاحة ضمن صلاحياتك`;
-            data.data.forEach(variant => {
+            data.data.forEach((variant, index) => {
                 const row = element('tr'); row.dataset.variantId = variant.product_variant_id;
                 const choice = element('td'); const checkbox = element('input'); checkbox.type = 'checkbox';
                 const included = state.rows.some(line => String(line.product_variant_id) === String(variant.product_variant_id));
@@ -351,7 +351,7 @@
                 const cost = element('input'); cost.type = 'text'; cost.inputMode = 'decimal'; cost.value = variant.unit_cost; cost.required = true; cost.disabled = true;
                 cost.pattern = '\\d{1,12}(?:\\.\\d{1,2})?'; cost.dataset.validationField = `rows.${index}.unit_cost`;
             cost.setAttribute('aria-label', `تكلفة ${variant.color} ${variant.size}`);
-                const quantityCell = element('td'); quantityCell.append(quantity); const costCell = element('td'); costCell.append(cost);
+                quantity.dataset.bulkTarget = 'quantity'; cost.dataset.bulkTarget = 'unit_cost'; const quantityCell = element('td'); quantityCell.append(quantity); const costCell = element('td'); costCell.append(cost);
                 checkbox.addEventListener('change', () => { quantity.disabled = cost.disabled = !checkbox.checked; });
                 row.purchaseVariant = variant;
                 row.append(choice, element('td', '', `${variant.color || 'عام'} / ${variant.size || 'عام'}`), element('td', '', variant.sku), quantityCell, costCell);
@@ -362,6 +362,17 @@
             if (extend) extend.disabled = false;
         } catch (error) { if (error.name !== 'AbortError') { message.textContent = error.message; message.hidden = false; } }
     }
+    document.querySelector('[data-purchase-bulk="variants"] [data-apply-bulk]')?.addEventListener('click', () => {
+        const scope = document.querySelector('[data-purchase-bulk="variants"]');
+        const values = Object.fromEntries([...scope.querySelectorAll('[data-bulk-field]')].map(input => [input.dataset.bulkField, input.value.trim()]));
+        document.querySelectorAll('#purchase-variants-rows tr').forEach(row => {
+            const checkbox = row.querySelector('input[type="checkbox"]');
+            if (!checkbox?.checked) return;
+            for (const field of ['quantity', 'unit_cost']) {
+                if (values[field] !== '') row.querySelector(`[data-bulk-target="${field}"]`).value = values[field];
+            }
+        });
+    });
     variantsForm.addEventListener('submit', event => {
         event.preventDefault();
         const selected = [...document.querySelectorAll('#purchase-variants-rows tr')].filter(row => row.querySelector('input[type="checkbox"]:checked'));
@@ -399,6 +410,19 @@
         }));
         if (!colors.length || !sizes.length) { const row = element('tr'); const cell = element('td', 'trade-empty', 'اختر الألوان والمقاسات لعرض جدول التركيبات.'); cell.colSpan = 4; row.append(cell); body.append(row); }
     }
+    document.querySelector('[data-purchase-bulk="product"] [data-apply-bulk]')?.addEventListener('click', () => {
+        const scope = document.querySelector('[data-purchase-bulk="product"]');
+        const values = Object.fromEntries([...scope.querySelectorAll('[data-bulk-field]')].map(input => [input.dataset.bulkField, input.value.trim()]));
+        for (const field of ['selling_price', 'minimum_selling_price']) {
+            if (!productId && values[field] !== '') { const target = document.getElementById(field === 'selling_price' ? 'new-product-price' : 'new-product-minimum'); if (target && !target.disabled) target.value = values[field]; }
+        }
+        document.querySelectorAll('#new-product-combinations tr').forEach(row => {
+            const inputs = row.querySelectorAll('input');
+            if (values.quantity !== '' && inputs[0]) inputs[0].value = values.quantity;
+            if (values.unit_cost !== '' && inputs[1]) inputs[1].value = values.unit_cost;
+            inputs.forEach(input => input.dispatchEvent(new Event('input', { bubbles: true })));
+        });
+    });
     document.querySelectorAll('[data-add-attribute]').forEach(button => button.addEventListener('click', () => {
         attributeType = button.dataset.addAttribute;
         document.getElementById('purchase-attribute-editor').hidden = false;

@@ -2,12 +2,14 @@
 
 namespace App\Http\Controllers\Web\Customers;
 
+use App\Actions\Finance\ManageIndependentDebt;
 use App\Actions\Search\ModuleSearch;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Customers\SaveCustomerRequest;
 use App\Models\Customer;
 use App\Models\CustomerReceipt;
 use App\Models\FinancialAccount;
+use App\Models\IndependentDebt;
 use App\Models\SaleInvoice;
 use App\Models\SaleReturn;
 use App\Support\Sales\Money;
@@ -69,7 +71,7 @@ class CustomerController extends Controller
         $filters['to'] ??= OperationContext::today();
         $statement = $reports->customerStatement($customer, $filters);
         $invoices = SaleInvoice::where('customer_id', $customer->id)->where('branch_id', $branchId)->where('status', 'approved')
-            ->whereRaw('total_minor + released_minor > returned_minor + paid_minor')->oldest('invoice_date')->oldest('id')->get();
+            ->whereRaw('total_minor + released_minor + discount_recovered_minor > returned_minor + paid_minor')->oldest('invoice_date')->oldest('id')->get();
         $credits = SaleReturn::where('customer_id', $customer->id)->where('branch_id', $branchId)->where('status', 'approved')->where('credit_minor', '>', 0)
             ->withSum(['creditUsages as used_minor' => fn ($query) => $query->whereHas('receipt', fn ($q) => $q->where('status', 'approved'))], 'amount_minor')->get()
             ->filter(fn ($return): bool => $return->credit_minor > (int) $return->used_minor);
@@ -77,8 +79,20 @@ class CustomerController extends Controller
 
         $advances = Schema::hasColumn('credit_usages', 'advance_receipt_id')
             ? $this->availableAdvances($customer, $branchId) : collect();
+        $independentDebtsAvailable = app(ManageIndependentDebt::class)->installed();
+        $independentDebts = null;
+        $independentBalance = 0;
+        if ($independentDebtsAvailable) {
+            $independentQuery = $customer->independentDebts()->where('branch_id', $branchId);
+            $independentDebts = (clone $independentQuery)->withSum([
+                'collections as collected_minor' => fn ($query) => $query->where('status', 'approved'),
+            ], 'amount_minor')->latest('id')->paginate(20, ['*'], 'independent_debts_page')->withQueryString();
+            $independentBalance = Money::sum((clone $independentQuery)->where('status', 'approved')->withSum([
+                'collections as collected_minor' => fn ($query) => $query->where('status', 'approved'),
+            ], 'amount_minor')->get()->map(fn (IndependentDebt $debt): int => $debt->amount_minor - (int) $debt->collected_minor)->all());
+        }
 
-        return view('customers.show', compact('customer', 'branches', 'filters', 'statement', 'invoices', 'credits', 'advances', 'accounts', 'branchId'));
+        return view('customers.show', compact('customer', 'branches', 'filters', 'statement', 'invoices', 'credits', 'advances', 'accounts', 'branchId', 'independentDebtsAvailable', 'independentDebts', 'independentBalance'));
     }
 
     public function credits(Request $request, Customer $customer): JsonResponse

@@ -33,6 +33,8 @@ class SetupReadinessReport
             'size' => $stock->productVariant->size?->name, 'sku' => $stock->productVariant->sku,
             'quantity' => (int) $stock->quantity, 'quarantined_quantity' => (int) $stock->quarantined_quantity,
             'quarantined_value_minor' => $stock->quarantined_value_minor === null ? null : (int) $stock->quarantined_value_minor,
+            'damaged_quantity' => (int) $stock->damaged_quantity,
+            'damaged_value_minor' => $stock->damaged_value_minor === null ? null : (int) $stock->damaged_value_minor,
         ] + $stock->readiness)->all();
         $lines = DB::table('journal_lines as lines')->join('journal_entries as entries', 'entries.id', '=', 'lines.journal_entry_id')
             ->join('financial_accounts as accounts', 'accounts.id', '=', 'lines.financial_account_id')->where('entries.branch_id', $branch->id);
@@ -40,13 +42,17 @@ class SetupReadinessReport
         $unknown = $stocks->whereNull('value_minor')->count();
         $available = $unknown ? null : Money::sum($stocks->pluck('value_minor')->map(fn ($value): int => (int) $value)->all());
         $quarantine = Money::sum($stocks->pluck('quarantined_value_minor')->map(fn ($value): int => (int) $value)->all());
+        $damaged = Money::sum($stocks->pluck('damaged_value_minor')->map(fn ($value): int => (int) $value)->all());
         $reconciliation = [];
-        foreach (['inventory' => $available, 'quarantine' => $quarantine] as $code => $value) {
+        foreach (['inventory' => $available, 'quarantine' => $quarantine, 'damaged_inventory' => $damaged] as $code => $value) {
             $ledger = (int) $balances->get($code, 0);
             $reconciliation[$code] = ['stock_minor' => $value, 'ledger_minor' => $ledger,
                 'difference_minor' => $value === null ? null : Money::add($value, -$ledger), 'complete' => $value !== null && $value === $ledger];
         }
         $quarantineHistory = DB::table('stock_movements')->where('branch_id', $branch->id)->where('stock_bucket', 'quarantine')
+            ->select('product_variant_id')->selectRaw('SUM(quantity_change) AS quantity, SUM(value_change_minor) AS value_minor, SUM(CASE WHEN value_change_minor IS NULL THEN 1 ELSE 0 END) AS unknown_values')
+            ->groupBy('product_variant_id')->get()->keyBy('product_variant_id');
+        $damagedHistory = DB::table('stock_movements')->where('branch_id', $branch->id)->where('stock_bucket', 'damaged')
             ->select('product_variant_id')->selectRaw('SUM(quantity_change) AS quantity, SUM(value_change_minor) AS value_minor, SUM(CASE WHEN value_change_minor IS NULL THEN 1 ELSE 0 END) AS unknown_values')
             ->groupBy('product_variant_id')->get()->keyBy('product_variant_id');
         $quarantineIssues = [];
@@ -55,6 +61,12 @@ class SetupReadinessReport
             if ((int) $stock->quarantined_quantity !== (int) ($history?->quantity ?? 0)
                 || (int) $stock->quarantined_value_minor !== (int) ($history?->value_minor ?? 0)
                 || (int) ($history?->unknown_values ?? 0) > 0 || $stock->quarantined_value_minor === null) {
+                $quarantineIssues[] = $stock->id;
+            }
+            $damagedRow = $damagedHistory->get($stock->product_variant_id);
+            if ((int) $stock->damaged_quantity !== (int) ($damagedRow?->quantity ?? 0)
+                || (int) $stock->damaged_value_minor !== (int) ($damagedRow?->value_minor ?? 0)
+                || (int) ($damagedRow?->unknown_values ?? 0) > 0 || $stock->damaged_value_minor === null) {
                 $quarantineIssues[] = $stock->id;
             }
         }
@@ -163,7 +175,7 @@ class SetupReadinessReport
         $add($unknown > 0, 'unapproved_inventory_value', 'توجد قيم مخزون غير معتمدة؛ المجهول لا يعامل كصفر.');
         $add(collect($inventory)->contains(fn (array $row): bool => $row['state'] === 'value_conflict' || ! $row['history_value_complete']), 'inventory_evidence_incomplete', 'يوجد تعارض قيمة أو دليل حركة غير مكتمل.');
         $add(! $reconciliation['inventory']['complete'], 'inventory_ledger_mismatch', 'قيمة المخزون المتاح غير مكتملة أو لا تطابق حساب المخزون في الدفتر.');
-        $add(! $reconciliation['quarantine']['complete'] || $quarantineIssues !== [], 'quarantine_mismatch', 'البضاعة قيد الفحص لا تطابق الحركات أو حسابها المالي.');
+        $add(! $reconciliation['quarantine']['complete'] || ! $reconciliation['damaged_inventory']['complete'] || $quarantineIssues !== [], 'quarantine_mismatch', 'البضاعة المعزولة أو التالفة لا تطابق الحركات أو حسابها المالي.');
         $add($orphanMovements !== [], 'orphan_stock_history', 'توجد حركات بلا رصيد مخزون مقابل؛ راجع مصدرها.');
         $add($documentMovementIssues !== [], 'document_movement_mismatch', 'بنود مستندات معتمدة لا تطابق استلامها أو حركتها أو ينقص سجلها؛ راجع مصدر المستند.');
         $add($missingSources !== [] || $unpostedOpenings !== [], 'unposted_stock_sources', 'مستندات مخزنية بلا قيد مالي داعم: '.implode('، ', array_unique(array_merge($missingSources, $unpostedOpenings))));

@@ -6,9 +6,14 @@
     <div id="screen-inventory" class="screen active">
         <header style="display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:18px;">
             <div><h1 class="section-title"><i class="fas fa-boxes text-primary"></i> إدارة المخزون</h1><p class="section-subtitle">الكميات الحالية للأصناف حسب الفرع.</p></div>
-            @if(auth()->user()->can('purchases.view') && auth()->user()->can('sales.view_cost'))<div style="display:flex;gap:10px;flex-wrap:wrap;">@can('purchases.manage')<a class="btn btn-primary" href="{{ route('purchases.invoices.create') }}">فاتورة شراء جديدة</a>@endcan<a class="btn btn-outline" href="{{ route('purchases.invoices.index') }}">سجل فواتير الشراء</a></div>@endif
+            @if(auth()->user()->can('sales.view_cost'))<div style="display:flex;gap:10px;flex-wrap:wrap;"><a class="btn btn-outline" href="{{ route('inventory.damage.index') }}">التالف والبضاعة المعزولة</a>@if(auth()->user()->can('purchases.view'))@can('purchases.manage')<a class="btn btn-primary" href="{{ route('purchases.invoices.create') }}">فاتورة شراء جديدة</a>@endcan<a class="btn btn-outline" href="{{ route('purchases.invoices.index') }}">سجل فواتير الشراء</a>@endif</div>@endif
         </header>
-        @include('search.partials.product-search', ['inputId' => 'inventory-product-query'])
+        @php($activeInventoryFilters = collect($filters ?? [])->filter(fn ($value): bool => $value !== null && $value !== '' && $value !== 'all')->count())
+        <details class="document-filters inventory-search-unified">
+            <summary><span>البحث وتصفية المخزون</span><small>{{ $activeInventoryFilters }} فلاتر نشطة</small></summary>
+            @include('search.partials.product-search', ['inputId' => 'inventory-product-query'])
+            @include('search.partials.filters',['searchKind'=>'inventory','placeholder'=>'اسم المنتج أو كوده أو SKU','clearLabel'=>'مسح التصفية'])
+        </details>
         <div id="purchSubtab-stock" data-search-region="inventory" style="display:block;">
 
             <div class="card">
@@ -26,7 +31,7 @@
                     </button>@endif
                 </div>
 
-                <div style="padding:0 16px"><details class="document-filters" @if(array_filter($filters ?? [], fn ($value) => $value !== null && $value !== '' && $value !== 'all')) open @endif><summary>بحث وتصفية المخزون — التصنيف واللون والمقاس</summary>@include('search.partials.filters',['searchKind'=>'inventory','placeholder'=>'اسم المنتج أو كوده أو SKU'])</details><p class="module-search-help">نتائج البحث في جميع السجلات: {{ $inventories->total() }}</p></div>
+                <div style="padding:0 16px"><p class="module-search-help">نتائج البحث في جميع السجلات: {{ $inventories->total() }}</p></div>
                 {{-- جدول المخزون الحقيقي --}}
                 <div class="table-responsive">
 

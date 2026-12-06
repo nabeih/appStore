@@ -11,13 +11,16 @@ use App\Actions\Finance\Treasury\ManageTreasuryAction;
 use App\Actions\Purchases\ApprovePurchaseInvoiceAction;
 use App\Actions\Purchases\RecordSupplierPaymentAction;
 use App\Actions\Purchases\SavePurchaseInvoiceAction;
+use App\Models\AuditEvent;
 use App\Models\Category;
 use App\Models\Color;
 use App\Models\FinancialAccount;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\PurchaseInvoice;
 use App\Models\Size;
 use App\Models\Supplier;
+use App\Models\SupplierDebtSettlement;
 use App\Support\Sales\OperationContext;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -100,6 +103,88 @@ class FinancialIntegrationTest extends SalesTestCase
         $this->assertSame([], $match['payment_cache_drift']);
         $this->assertSame(0, (int) DB::table('journal_lines')->sum('debit_minor') - (int) DB::table('journal_lines')->sum('credit_minor'));
         $this->artisan('app:finance-audit', ['--json' => true])->assertSuccessful();
+    }
+
+    public function test_finance_audit_uses_corrected_purchase_and_supplier_settlement_balances(): void
+    {
+        $supplier = Supplier::factory()->create();
+        $invoice = PurchaseInvoice::factory()->create([
+            'supplier_id' => $supplier->id, 'branch_id' => $this->branchId, 'status' => 'approved',
+            'total_minor' => 780000, 'paid_minor' => 0, 'financial_posted_at' => now(),
+        ]);
+        $correction = AuditEvent::create([
+            'subject_type' => $invoice->getMorphClass(), 'subject_id' => $invoice->id, 'branch_id' => $this->branchId,
+            'user_id' => $this->owner->id, 'action' => 'inventory.document_corrected', 'reason' => 'تصحيح موثق',
+            'data' => ['document_delta_minor' => -630000],
+        ]);
+        $settlement = SupplierDebtSettlement::factory()->create([
+            'supplier_id' => $supplier->id, 'branch_id' => $this->branchId, 'created_by' => $this->owner->id,
+            'approved_by' => $this->owner->id, 'status' => 'approved', 'amount_minor' => 250000,
+            'paid_minor' => 0, 'financial_posted_at' => now(), 'approval_scope' => hash('sha256', 'audit-regression'),
+        ]);
+        DB::transaction(function () use ($invoice, $correction, $settlement, $supplier): void {
+            $posting = app(PostJournalAction::class);
+            $dimensions = ['supplier_id' => $supplier->id, 'purchase_invoice_id' => $invoice->id];
+            $posting->execute($invoice, 'purchase', $this->branchId, $this->owner, OperationContext::today(), [
+                ['account' => 'inventory', 'amount' => 780000] + $dimensions,
+                ['account' => 'supplier_payables', 'amount' => -780000] + $dimensions,
+            ], 'اختبار فاتورة شراء مصححة');
+            $posting->execute($correction, 'document_correction', $this->branchId, $this->owner, OperationContext::today(), [
+                ['account' => 'supplier_payables', 'amount' => 630000] + $dimensions,
+                ['account' => 'inventory', 'amount' => -630000] + $dimensions,
+            ], 'اختبار تصحيح فاتورة شراء');
+            $posting->execute($settlement, 'supplier_debt_settlement', $this->branchId, $this->owner, OperationContext::today(), [
+                ['account' => 'opening_equity', 'amount' => 250000, 'supplier_id' => $supplier->id],
+                ['account' => 'supplier_payables', 'amount' => -250000, 'supplier_id' => $supplier->id],
+            ], 'اختبار تسوية مديونية مورد');
+        });
+
+        $report = app(FinanceReports::class)->supplier($supplier->id, $this->branchId);
+        $this->assertSame(400000, $report['operational_minor']);
+        $this->assertSame(400000, $report['ledger_minor']);
+        $this->assertSame(0, $report['difference_minor']);
+        $this->artisan('app:finance-audit', ['--json' => true])
+            ->expectsOutputToContain('"supplier_differences": []')
+            ->assertSuccessful();
+    }
+
+    public function test_approved_unpaid_opening_supplier_debt_reconciles_to_exact_ledger_balance(): void
+    {
+        $supplier = Supplier::factory()->create();
+        PurchaseInvoice::factory()->create([
+            'supplier_id' => $supplier->id,
+            'branch_id' => $this->branchId,
+            'status' => 'draft',
+            'total_minor' => 1500000,
+            'paid_minor' => 0,
+        ]);
+        $settlement = SupplierDebtSettlement::factory()->create([
+            'supplier_id' => $supplier->id,
+            'branch_id' => $this->branchId,
+            'created_by' => $this->owner->id,
+            'approved_by' => $this->owner->id,
+            'status' => 'approved',
+            'amount_minor' => 1500000,
+            'paid_minor' => 0,
+            'financial_posted_at' => now(),
+            'approval_scope' => hash('sha256', 'approved-unpaid-opening-debt'),
+        ]);
+
+        app(PostJournalAction::class)->execute($settlement, 'supplier_debt_settlement', $this->branchId, $this->owner,
+            OperationContext::today(), [
+                ['account' => 'opening_equity', 'amount' => 1500000, 'supplier_id' => $supplier->id],
+                ['account' => 'supplier_payables', 'amount' => -1500000, 'supplier_id' => $supplier->id],
+            ], 'Ù…Ø¯ÙŠÙˆÙ†ÙŠØ© Ù…ÙˆØ±Ø¯ Ø§ÙØªØªØ§Ø­ÙŠØ© Ù…Ø¹ØªÙ…Ø¯Ø© Ù„Ù„Ø§Ø®ØªØ¨Ø§Ø±');
+
+        $report = app(FinanceReports::class)->supplier($supplier->id, $this->branchId);
+        $this->assertSame(1500000, $report['operational_minor']);
+        $this->assertSame(1500000, $report['ledger_minor']);
+        $this->assertSame(0, $report['difference_minor']);
+        $this->assertSame([], $report['settlement_payment_cache_drift']);
+        $this->get(route('suppliers.show', $supplier))->assertOk()->assertViewHas('balance', '15000.00');
+        $this->artisan('app:finance-audit', ['--json' => true])
+            ->expectsOutputToContain('"supplier_differences": []')
+            ->assertSuccessful();
     }
 
     private function assertCash(int $expected): void

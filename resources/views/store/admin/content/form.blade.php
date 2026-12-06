@@ -5,10 +5,11 @@
 @include('store.admin.feedback')
 <form class="commerce-card commerce-form content-form" method="POST" enctype="multipart/form-data" action="{{ $entry->exists?route('store.admin.content.update',[$type,$entry->id]):route('store.admin.content.store',$type) }}">@csrf @if($entry->exists)@method('PUT')@endif
 @if($type==='products')
-<label>المنتج من المخزون<select name="product_id" required>@foreach($products as $product)<option value="{{ $product->id }}" @selected((int)old('product_id',$entry->product_id)===$product->id)>{{ $product->name }} — {{ $product->code }}</option>@endforeach</select></label>
+<label>المنتج من المخزون<select name="product_id" data-store-product required><option value="">اختر المنتج</option>@foreach($products as $product)<option value="{{ $product->id }}" @selected((int)old('product_id',$entry->product_id)===$product->id)>{{ $product->name }} — {{ $product->code }}</option>@endforeach</select></label>
 <label>شارة العرض<input name="badge" maxlength="80" value="{{ old('badge',$entry->badge) }}" placeholder="نص اختياري، مثل تشكيلة جديدة"></label>
 <label class="commerce-check"><input type="checkbox" name="is_published" value="1" @checked(old('is_published',$entry->is_published))> منشور على الموقع</label>
-<p class="commerce-muted">الصور والألوان والمقاسات والأسعار الأساسية من المنتج نفسه. تعديلها من صفحة المنتج في المخزون.</p>
+@include('store.admin.content.product-gallery', ['product' => $selectedProduct])
+<p class="commerce-muted">الصورة الأصلية والبيانات الأساسية للمنتج تبقى كما هي للمخزون والكاشير. صور هذا القسم إضافية لعرض الموقع فقط.</p>
 @elseif($type==='banners')
 <label>عنوان البانر<input name="title" required maxlength="255" value="{{ old('title',$entry->title) }}"></label>
 <label>صورة البانر<input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>
@@ -57,4 +58,5 @@
 @if(!in_array($type,['settings','products']))<label class="commerce-check"><input type="checkbox" name="is_active" value="1" @checked(old('is_active',$entry->exists?$entry->is_active:true))> فعال</label>@endif
 <div class="commerce-actions"><button class="btn btn-primary">حفظ التغييرات</button><a class="btn btn-outline" href="{{ route('store.admin.content.index',$type) }}">إلغاء</a></div>
 </form></div>
+@if($type==='products')<script src="{{ asset('assets/admin/js/pages/store/listing-gallery.js') }}" defer></script>@endif
 @endsection

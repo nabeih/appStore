@@ -44,6 +44,6 @@ class Product extends Model
 
     public function images(): HasMany
     {
-        return $this->hasMany(ProductImage::class);
+        return $this->hasMany(ProductImage::class)->orderBy('color_id')->orderByDesc('is_primary')->orderBy('sort_order')->orderBy('id');
     }
 }

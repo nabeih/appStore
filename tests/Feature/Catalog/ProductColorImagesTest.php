@@ -8,6 +8,9 @@ use App\Models\Color;
 use App\Models\Product;
 use App\Models\ProductImage;
 use App\Models\Size;
+use App\Models\StoreListing;
+use App\Models\StoreOrder;
+use App\Models\StoreOrderItem;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -106,25 +109,36 @@ class ProductColorImagesTest extends TestCase
         $this->assertCount(4, Storage::disk('public')->allFiles());
     }
 
-    public function test_duplicate_colors_or_replacement_uploads_are_rejected_without_overwriting_files(): void
+    public function test_multiple_images_for_one_color_can_be_ordered_replaced_and_removed(): void
     {
         $product = $this->createProduct();
         $this->withHeader('Accept', 'application/json')->post(route('catalog.product-images.store', $product), [
             'images' => [['color_id' => $this->black->id, 'image' => UploadedFile::fake()->image('one.jpg')], ['color_id' => $this->black->id, 'image' => UploadedFile::fake()->image('two.jpg')]],
-        ])->assertUnprocessable();
-        $this->assertDatabaseCount('product_images', 0);
-        foreach (['one.jpg', 'two.jpg'] as $index => $name) {
-            $response = $this->withHeader('Accept', 'application/json')->post(route('catalog.product-images.store', $product), [
-                'images' => [['color_id' => $this->black->id, 'image' => UploadedFile::fake()->image($name)]],
-            ]);
-            if ($index === 0) {
-                $response->assertOk();
-            } else {
-                $response->assertUnprocessable();
-            }
-        }
+        ])->assertOk()->assertJsonCount(2, 'data');
+        $this->getJson(route('catalog.product-images.index', $product))
+            ->assertOk()->assertJsonPath('product.colors.0.hex', $this->black->display_hex);
+        $photos = $product->images()->get();
+        $this->assertTrue($photos->first()->is_primary);
+        $this->assertFalse($photos->last()->is_primary);
+        StoreListing::factory()->create(['product_id' => $product->id, 'slug' => 'gallery-shirt']);
+        $this->get(route('store.product', 'gallery-shirt'))->assertOk()
+            ->assertSee('data-gallery-image="'.$photos->first()->id.'"', false)
+            ->assertSee('data-gallery-image="'.$photos->last()->id.'"', false);
+        $this->postJson(route('catalog.product-images.update', [$product, $photos->last()]), ['action' => 'primary'])->assertOk();
+        $this->assertTrue($photos->last()->fresh()->is_primary);
+        $this->postJson(route('catalog.product-images.update', [$product, $photos->last()]), ['action' => 'up'])->assertOk();
+        $this->assertSame($photos->last()->id, $product->images()->first()->id);
+        $oldPath = $photos->last()->image_path;
+        $this->post(route('catalog.product-images.update', [$product, $photos->last()]), ['action' => 'replace',
+            'image' => UploadedFile::fake()->image('replacement.jpg')], ['Accept' => 'application/json'])->assertOk();
+        $this->assertNotSame($oldPath, $photos->last()->fresh()->image_path);
+        $this->deleteJson(route('catalog.product-images.destroy', [$product, $photos->first()]))->assertOk();
         $this->assertDatabaseCount('product_images', 1);
-        $this->assertCount(2, Storage::disk('public')->allFiles());
+        $this->assertTrue($photos->last()->fresh()->is_primary);
+        $this->post(route('catalog.product-images.store', $product), ['images' => [[
+            'color_id' => $this->black->id, 'image' => UploadedFile::fake()->image('third.jpg'),
+        ]]], ['Accept' => 'application/json'])->assertOk();
+        $this->assertDatabaseCount('product_images', 2);
     }
 
     public function test_images_cannot_be_attached_to_unselected_or_unrelated_colors(): void
@@ -228,9 +242,25 @@ class ProductColorImagesTest extends TestCase
         auth()->logout();
         $this->getJson(route('catalog.product-images.index', $product))->assertUnauthorized();
         $this->postJson(route('catalog.product-images.store', $product))->assertUnauthorized();
+        $this->postJson(route('catalog.product-images.update', [$product, 1]), ['action' => 'primary'])->assertUnauthorized();
+        $this->deleteJson(route('catalog.product-images.destroy', [$product, 1]))->assertUnauthorized();
         $this->postJson(route('inventory.opening-stock.images.resolve'), ['rows' => []])->assertUnauthorized();
         $this->assertDatabaseCount('inventories', 0);
         $this->assertDatabaseCount('stock_movements', 0);
         $this->assertDatabaseCount('supplier_payments', 0);
+    }
+
+    public function test_new_store_order_count_and_product_photo_are_visible_to_owner(): void
+    {
+        $product = $this->createProduct();
+        $this->post(route('catalog.product-images.store', $product), ['images' => [[
+            'color_id' => $this->black->id, 'image' => UploadedFile::fake()->image('order.jpg'),
+        ]]], ['Accept' => 'application/json'])->assertOk();
+        $order = StoreOrder::factory()->create(['status' => 'new']);
+        StoreOrderItem::factory()->create(['store_order_id' => $order->id, 'product_variant_id' => $product->variants()->firstOrFail()->id]);
+
+        $this->get(route('store.orders.index'))->assertOk()->assertViewHas('newCount', 1);
+        $this->get(route('store.orders.show', $order))->assertOk()
+            ->assertSee($product->images()->firstOrFail()->thumbnail_url);
     }
 }

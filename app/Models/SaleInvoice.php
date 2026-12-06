@@ -11,7 +11,7 @@ class SaleInvoice extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['client_uuid', 'request_hash', 'customer_id', 'branch_id', 'created_by', 'approved_by', 'customer_name', 'branch_name', 'cashier_name', 'invoice_date', 'status', 'version', 'approved_revision', 'total_quantity', 'gross_minor', 'line_discount_minor', 'invoice_discount_minor', 'total_minor', 'cost_minor', 'paid_minor', 'returned_minor', 'released_minor', 'change_minor', 'payment_instructions', 'discount_instructions', 'notes', 'posted_at'];
+    protected $fillable = ['client_uuid', 'request_hash', 'customer_id', 'branch_id', 'created_by', 'approved_by', 'customer_name', 'branch_name', 'cashier_name', 'invoice_date', 'status', 'version', 'approved_revision', 'total_quantity', 'gross_minor', 'line_discount_minor', 'invoice_discount_minor', 'total_minor', 'cost_minor', 'paid_minor', 'returned_minor', 'discount_recovered_minor', 'released_minor', 'change_minor', 'payment_instructions', 'discount_instructions', 'notes', 'posted_at'];
 
     protected function casts(): array
     {
@@ -59,7 +59,8 @@ class SaleInvoice extends Model
             return 0;
         }
 
-        return max(0, (int) $this->total_minor - (int) $this->returned_minor - (int) $this->paid_minor + (int) $this->released_minor);
+        return max(0, (int) $this->total_minor - (int) $this->returned_minor + (int) $this->discount_recovered_minor
+            - (int) $this->paid_minor + (int) $this->released_minor);
     }
 
     public function getPaymentStatusAttribute(): string
@@ -70,6 +71,11 @@ class SaleInvoice extends Model
     public function getNetPaidMinorAttribute(): int
     {
         return (int) $this->paid_minor - (int) $this->released_minor;
+    }
+
+    public function getNetReturnedMinorAttribute(): int
+    {
+        return (int) $this->returned_minor - (int) $this->discount_recovered_minor;
     }
 
     public function getNumberAttribute(): string

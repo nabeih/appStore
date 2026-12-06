@@ -17,9 +17,11 @@ class ManageFinancialAccountsAction
     public const SYSTEM = [
         'supplier_payables' => 'ذمم الموردين', 'expense_payables' => 'مصروفات مستحقة', 'operating_expenses' => 'مصروفات الفترة',
         'owner_equity' => 'حركات المالك', 'cash_variance' => 'فروق الجرد النقدي المعتمدة',
-        'inventory' => 'مخزون متاح للبيع', 'quarantine' => 'بضاعة قيد الفحص', 'inventory_loss' => 'انخفاض قيمة بضاعة مرتجعة',
+        'inventory' => 'مخزون متاح للبيع', 'quarantine' => 'بضاعة قيد الفحص', 'damaged_inventory' => 'بضاعة تالفة قابلة للاسترداد', 'inventory_loss' => 'خسائر تلف وإتلاف المخزون',
         'cogs' => 'تكلفة البضاعة المباعة', 'sales' => 'إيراد المبيعات', 'sales_returns' => 'مردودات المبيعات',
-        'receivables' => 'ذمم العملاء', 'customer_credit' => 'مبالغ لصالح العملاء', 'opening_equity' => 'مقابل الأرصدة الافتتاحية',
+        'cash_rounding_income' => 'إيراد فروق التقريب النقدي', 'cash_rounding_expense' => 'مصروف فروق التقريب النقدي',
+        'receivables' => 'ذمم العملاء', 'supplier_receivables' => 'ذمم مدينة لدى الموردين', 'compensation_revenue' => 'إيرادات التعويضات المستحقة',
+        'customer_credit' => 'مبالغ لصالح العملاء', 'opening_equity' => 'مقابل الأرصدة الافتتاحية',
     ];
 
     public static function provision(): void

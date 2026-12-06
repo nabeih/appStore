@@ -81,7 +81,10 @@ class PrepareSaleAction
             $quantity += $count;
             $baseGross += $base * $count;
         }
-        $invoiceDiscount = Money::discount($gross - $lineDiscount, $data['discount'] ?? []);
+        $discountBasis = $gross - $lineDiscount;
+        $minimumPurchase = Money::minor($data['discount']['minimum_purchase'] ?? '0');
+        $discountConditionMet = $minimumPurchase === 0 || $discountBasis >= $minimumPurchase;
+        $invoiceDiscount = $discountConditionMet ? Money::discount($discountBasis, $data['discount'] ?? []) : 0;
         $allocations = Money::allocate($invoiceDiscount, array_column($rows, 'net_minor'));
         foreach ($rows as $index => &$row) {
             $row['invoice_discount_minor'] = $allocations[$index];
@@ -162,6 +165,7 @@ class PrepareSaleAction
         }
 
         return ['rows' => $rows, 'payments' => $payments, 'credits' => $credits, 'credit_amount' => $creditAmount, 'customer' => $customer, 'branch' => $branch, 'minimum_warning' => $minimumWarning,
+            'discount_condition' => ['minimum_purchase_minor' => $minimumPurchase, 'basis_minor' => $discountBasis, 'met' => $discountConditionMet],
             'attributes' => ['branch_id' => $branch->id, 'customer_id' => $customer?->id, 'customer_name' => $customer?->name ?? 'زبون نقدي',
                 'branch_name' => $branch->name, 'cashier_name' => $actor->name, 'invoice_date' => $date, 'total_quantity' => $quantity,
                 'gross_minor' => $gross, 'line_discount_minor' => $lineDiscount, 'invoice_discount_minor' => $invoiceDiscount,

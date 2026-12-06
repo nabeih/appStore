@@ -37,7 +37,16 @@ class PostJournalAction
             $account = is_int($line['account']) ? $byId->get($line['account']) : $accounts->get($line['account']);
             if (! $account || $account->is_posting === false || ! $account->is_active
                 || ($account->branch_id !== null && (int) $account->branch_id !== $branchId)) {
-                throw ValidationException::withMessages(['account' => 'الترحيل يتطلب حسابًا تفصيليًا فعالًا ضمن فرع المستند؛ الحساب التجميعي لا يستقبل قيودًا.']);
+                $name = $account?->name ?? 'الحساب المطلوب';
+                $identifier = $account ? 'رقم '.$account->id : 'رمز '.(string) $line['account'];
+                $reason = match (true) {
+                    ! $account => 'غير موجود في دليل الحسابات',
+                    ! $account->is_active => 'مجمّد',
+                    $account->is_posting === false => 'تجميعي ولا يستقبل قيودًا',
+                    default => 'مرتبط بفرع آخر غير فرع المستند',
+                };
+
+                throw ValidationException::withMessages(['account' => "تعذر ترحيل حساب {$name} ({$identifier}): {$reason}. راجع تعريفه في شجرة الحسابات مع المسؤول المالي."]);
             }
         }
         $entry = JournalEntry::create(['source_type' => $source->getMorphClass(), 'source_id' => $source->id,

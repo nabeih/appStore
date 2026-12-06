@@ -30,6 +30,10 @@ Route::middleware(['auth', 'auth.session', 'active.user', 'first.branch'])->grou
             Route::get('/{order}', [StoreOrderController::class, 'show'])->whereNumber('order')->name('show');
             Route::post('/{order}/transition', [StoreOrderController::class, 'transition'])->whereNumber('order')->middleware(['can:store.orders.manage', 'throttle:30,1,store-transitions'])->name('transition');
             Route::post('/{order}/payment', [StoreOrderController::class, 'payment'])->whereNumber('order')->middleware(['can:store.orders.manage', 'throttle:20,1,store-payments'])->name('payment');
+            Route::post('/{order}/reconcile-reservations', [StoreOrderController::class, 'reconcileReservations'])->whereNumber('order')
+                ->middleware(['can:store.orders.manage', 'can:inventory.valuation_review', 'throttle:10,1,store-reservations'])->name('reconcile-reservations');
+            Route::post('/{order}/complete', [StoreOrderController::class, 'complete'])->whereNumber('order')
+                ->middleware(['can:store.orders.manage', 'can:sales.sell', 'throttle:20,1,store-complete'])->name('complete');
         });
     }
     Route::prefix('site-admin')->name('store.admin.')->middleware(['can:store.manage', 'can:sales.all_branches'])->group(function (): void {

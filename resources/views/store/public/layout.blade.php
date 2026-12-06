@@ -16,7 +16,7 @@
 <meta property="og:site_name" content="{{ $settings->name }}">
 @if(!empty($ogImage))<meta property="og:image" content="{{ $ogImage }}">@endif
 <link rel="stylesheet" href="{{ asset('assets/store/css/live-store.css') }}">
-<link rel="preload" href="{{ asset('assets/store/fonts/Changa-variable.ttf') }}" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="{{ asset('assets/store/fonts/Tajawal-Regular.ttf') }}" as="font" type="font/ttf" crossorigin>
 <script type="application/ld+json">{!! json_encode($siteStructured, JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_UNESCAPED_UNICODE) !!}</script>
 @yield('meta')
     <x-validation-feedback />

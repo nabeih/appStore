@@ -32,7 +32,9 @@ class AssistantContextBuilder
             }
             abort_unless($branch, 422, 'اختر الفرع قبل طلب مساعدة مستند.');
             $document = $class::where('branch_id', $branch->id)->findOrFail($input['document_id']);
-            $context['document'] = ['kind' => $input['document_kind'], 'status' => $document->status];
+            $context['document'] = ['kind' => $input['document_kind'], 'status' => $document->status, 'number' => $document->number ?? null, 'url' => method_exists($document, 'getRouteKey') ? route(match ($input['document_kind']) {
+                'opening' => 'inventory.opening-stock.show', 'purchase' => 'purchases.invoices.show', 'sale' => 'sales.invoices.show'
+            }, $document, false) : null];
         }
         if ($topic === 'readiness' && $branch && AccessPermissions::canViewOperation($actor)) {
             $report = app(ProgressiveOperation::class)->report($branch);

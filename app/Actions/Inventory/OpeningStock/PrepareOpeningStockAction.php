@@ -3,15 +3,17 @@
 namespace App\Actions\Inventory\OpeningStock;
 
 use App\Actions\Inventory\ProgressiveOperation;
+use App\Actions\Inventory\ProgressiveStockProof;
+use App\Actions\Inventory\StockLedger;
 use App\Models\Branch;
 use App\Models\Category;
 use App\Models\Color;
-use App\Models\Inventory;
 use App\Models\Product;
 use App\Models\Size;
 use App\Models\StockMovement;
 use App\Support\Inventory\OpeningStock\DecimalAmount;
 use App\Support\Sales\OperationContext;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -48,9 +50,15 @@ class PrepareOpeningStockAction
         $byCode = $products->keyBy(fn (Product $product): string => strtoupper($product->code));
         $nameKey = fn (string $name, int $categoryId): string => $categoryId.':'.mb_strtolower($name);
         $byName = $products->groupBy(fn (Product $product): string => $nameKey($product->name, $product->category_id));
-        $variantIds = $products->flatMap(fn (Product $product) => $product->variants->pluck('id'));
-        $inventory = Inventory::where('branch_id', $data['branch_id'])->whereIn('product_variant_id', $variantIds)->pluck('product_variant_id')->flip();
+        $pairs = $input->map(fn (array $row): string => $row['color_id'].':'.$row['size_id'])->unique();
+        $variantIds = $products->flatMap(fn (Product $product) => $product->variants
+            ->filter(fn ($variant): bool => $pairs->contains($variant->color_id.':'.$variant->size_id))->pluck('id'));
+        $inventory = app(StockLedger::class)->positions((int) $data['branch_id'], $variantIds->all(), $lock);
         $history = StockMovement::where('branch_id', $data['branch_id'])->whereIn('product_variant_id', $variantIds)->distinct()->pluck('product_variant_id')->flip();
+        $late = ($data['progressive_opening']['kind'] ?? null) === 'late_unrecorded' && app(ProgressiveOperation::class)->state($branch) === 'progressive';
+        $latestMovements = $late ? StockMovement::where('branch_id', $branch->id)->whereIn('product_variant_id', $variantIds)
+            ->groupBy('product_variant_id')->selectRaw('product_variant_id, MAX(created_at) AS latest')->pluck('latest', 'product_variant_id') : collect();
+        $stockProof = null;
         $submittedCodesByName = $input->filter(fn (array $row): bool => filled($row['code'] ?? null))
             ->groupBy(fn (array $row): string => $nameKey($row['name'], (int) $row['category_id']))
             ->map(fn ($rows) => $rows->pluck('code')->unique()->values());
@@ -119,7 +127,19 @@ class PrepareOpeningStockAction
                     $fail('color_id', 'تركيبة اللون والمقاس غير فعالة.');
                 }
                 if ($inventory->has($variant->id) || $history->has($variant->id)) {
-                    $fail('qty', 'هذا الصنف له رصيد أو حركة سابقة في الفرع. لا يمكن إدخاله كرَصيد افتتاحي مرة أخرى.');
+                    if (! $late || ! $inventory->has($variant->id) || ! $history->has($variant->id)) {
+                        $fail('qty', 'هذا الصنف له رصيد أو حركة سابقة في الفرع. راجع مصدره قبل إدخال كمية قديمة جديدة.');
+                    }
+                    $stockProof ??= app(ProgressiveStockProof::class)->build($branch->id);
+                    if (! ($stockProof['rows'][$variant->id]['ready'] ?? false)) {
+                        $fail('qty', 'الرصيد المسجل لهذا اللون والمقاس غير مثبت ماليًا أو مخزنيًا؛ راجع جاهزية المخزون قبل إضافة كمية إليه.');
+                    }
+                    $physicalCount = $row['physical_count'] ?? null;
+                    $recorded = (int) $inventory->get($variant->id)->quantity;
+                    if (! is_numeric($physicalCount) || (int) $physicalCount !== $recorded + (int) $row['qty']
+                        || (string) $latestMovements->get($variant->id) > CarbonImmutable::parse($data['progressive_opening']['counted_at'])->utc()->format('Y-m-d H:i:s')) {
+                        $fail('physical_count', 'أدخل العدد الموجود فعليًا لهذا اللون والمقاس بعد الجرد. يجب أن يساوي الرصيد المسجل '.$recorded.' زائد الكمية القديمة غير المسجلة، وألا توجد حركة بعد الجرد.');
+                    }
                 }
                 if ($priceMinor !== DecimalAmount::minorUnits($variant->selling_price)) {
                     $fail('price', 'سعر بيع الصنف الموجود هو '.$variant->selling_price.'؛ الرصيد الافتتاحي لا يغيّر سعره في الفروع الأخرى.');
@@ -141,6 +161,13 @@ class PrepareOpeningStockAction
                 }
             }
             $quantity = (int) $row['qty'];
+            if ($late && ! $inventory->has($variant?->id) && ! $history->has($variant?->id)
+                && isset($row['physical_count']) && (int) $row['physical_count'] !== $quantity) {
+                $fail('physical_count', 'العدد الموجود فعليًا للصنف غير المسجل يجب أن يساوي الكمية القديمة التي تُدخلها.');
+            }
+            if ($late && $costMinor === 0) {
+                $fail('cost', 'تكلفة البضاعة القديمة المكتشفة لاحقًا مطلوبة؛ لا تُسجل قيمة صفرية دون دليل ومعالجة مالية مستقلة.');
+            }
             $lineMinor = $quantity * $costMinor;
             $rows[] = ['index' => $index, 'group_key' => $groupKey, 'category' => $category, 'color' => $color, 'size' => $size, 'variant' => $variant, 'quantity' => $quantity, 'unit_cost' => DecimalAmount::format($costMinor), 'selling_price' => DecimalAmount::format($priceMinor), 'minimum_selling_price' => $minimum === null ? null : DecimalAmount::format($minimum), 'line_total' => DecimalAmount::format($lineMinor), 'image' => $row['image'] ?? null];
             $totalQuantity += $quantity;

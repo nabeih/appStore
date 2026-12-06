@@ -100,11 +100,15 @@ class UpdateProductAction
                     if (! $current->variants()->where('color_id', $colorId)->exists()) {
                         throw ValidationException::withMessages(['image' => 'اللون لا يخص المنتج.']);
                     }
-                    $oldImage = ProductImage::where('product_id', $current->id)->where('color_id', $colorId)->first();
+                    $oldImage = $current->images()->where('color_id', $colorId)->first();
                     $oldPaths = [$oldImage?->image_path, $oldImage?->thumbnail_path];
                     $paths = app(ProcessProductImageAction::class)->upload($data['image']);
                     array_push($saved, ...array_values($paths));
-                    ProductImage::updateOrCreate(['product_id' => $current->id, 'color_id' => $colorId], $paths);
+                    if ($oldImage) {
+                        $oldImage->update($paths);
+                    } else {
+                        ProductImage::create(['product_id' => $current->id, 'color_id' => $colorId, 'is_primary' => true] + $paths);
+                    }
                     DB::afterCommit(fn () => app(MigrateProductImageAction::class)->retire($oldPaths));
                 }
                 OperationContext::audit($current, auth()->user(), 'product.details_updated', null, ['fields' => array_keys($data)]);

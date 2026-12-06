@@ -4,6 +4,7 @@ namespace App\Actions\Inventory\OpeningStock;
 
 use App\Actions\Finance\ManageFinancialAccountsAction;
 use App\Actions\Finance\PostJournalAction;
+use App\Actions\Inventory\StockLedger;
 use App\Models\AuditEvent;
 use App\Models\Branch;
 use App\Models\FinancialAccount;
@@ -52,9 +53,13 @@ class ManageOpeningDraftAction
                 'category_id' => $item->productVariant->product->category_id, 'color_id' => $item->productVariant->color_id,
                 'size_id' => $item->productVariant->size_id, 'qty' => $item->quantity, 'cost' => $item->unit_cost, 'price' => $item->selling_price])->all()];
         $declaration = AuditEvent::where('subject_type', $entry->getMorphClass())->where('subject_id', $entry->id)
-            ->where('action', 'operation.opening_snapshot_recorded')->latest('id')->first()?->data['declaration'] ?? null;
+            ->whereIn('action', ['operation.opening_snapshot_recorded', 'operation.late_opening_recorded'])->latest('id')->first()?->data['declaration'] ?? null;
         if ($declaration) {
             $data['progressive_opening'] = $declaration;
+            foreach ($data['rows'] as $index => &$row) {
+                $row['physical_count'] = $declaration['physical_counts'][$index] ?? null;
+            }
+            unset($row);
         }
 
         return $data;
@@ -87,6 +92,16 @@ class ManageOpeningDraftAction
             $items = $current->items()->with('productVariant.product')->orderBy('id')->get();
             $data = $this->data($current, $items);
             if ($declaration !== []) {
+                $physicalCounts = [];
+                foreach ($items as $index => $item) {
+                    if (array_key_exists($item->id, $declaration['physical_counts'] ?? [])) {
+                        $data['rows'][$index]['physical_count'] = $declaration['physical_counts'][$item->id];
+                        $physicalCounts[$index] = (int) $declaration['physical_counts'][$item->id];
+                    } else {
+                        unset($data['rows'][$index]['physical_count']);
+                    }
+                }
+                $declaration['physical_counts'] = $physicalCounts;
                 $data['progressive_opening'] = $declaration;
             }
             $plan = app(PrepareOpeningStockAction::class)->execute($data, true, $branch);
@@ -95,16 +110,22 @@ class ManageOpeningDraftAction
                 throw ValidationException::withMessages(['rows' => 'إجماليات المسودة لا تطابق أصنافها؛ راجع الكميات والتكاليف قبل الاعتماد.']);
             }
             if (isset($data['progressive_opening'])) {
-                OperationContext::audit($current, $actor, 'operation.opening_snapshot_recorded', $data['progressive_opening']['evidence'], ['declaration' => $data['progressive_opening']]);
+                $action = ($data['progressive_opening']['kind'] ?? 'snapshot') === 'late_unrecorded' ? 'operation.late_opening_recorded' : 'operation.opening_snapshot_recorded';
+                OperationContext::audit($current, $actor, $action, $data['progressive_opening']['evidence'], ['declaration' => $data['progressive_opening']]);
             }
+            $stocks = app(StockLedger::class)->positions($branch->id, $items->pluck('product_variant_id')->all(), true);
             foreach ($items as $item) {
                 $value = Money::minor($item->line_total);
-                Inventory::create(['branch_id' => $branch->id, 'product_variant_id' => $item->product_variant_id, 'quantity' => $item->quantity,
-                    'average_cost' => $item->unit_cost, 'value_minor' => $value]);
-                StockMovement::create(['branch_id' => $branch->id, 'product_variant_id' => $item->product_variant_id, 'user_id' => $actor->id,
-                    'movement_type' => 'opening_stock', 'quantity_change' => $item->quantity, 'unit_cost' => $item->unit_cost,
-                    'value_change_minor' => $value, 'stock_bucket' => 'available', 'effective_date' => $data['opening_date'],
-                    'source_type' => $item->getMorphClass(), 'source_id' => $item->id, 'note' => $current->number]);
+                if ($stock = $stocks->get($item->product_variant_id)) {
+                    app(StockLedger::class)->move($stock, $item->quantity, $value, 'available', $item, 'opening_stock', $actor, $data['opening_date']);
+                } else {
+                    Inventory::create(['branch_id' => $branch->id, 'product_variant_id' => $item->product_variant_id, 'quantity' => $item->quantity,
+                        'average_cost' => $item->unit_cost, 'value_minor' => $value]);
+                    StockMovement::create(['branch_id' => $branch->id, 'product_variant_id' => $item->product_variant_id, 'user_id' => $actor->id,
+                        'movement_type' => 'opening_stock', 'quantity_change' => $item->quantity, 'unit_cost' => $item->unit_cost,
+                        'value_change_minor' => $value, 'stock_bucket' => 'available', 'effective_date' => $data['opening_date'],
+                        'source_type' => $item->getMorphClass(), 'source_id' => $item->id, 'note' => $current->number]);
+                }
             }
             app(PostJournalAction::class)->execute($current, 'opening', $branch->id, $actor, $data['opening_date'], [
                 ['account' => 'inventory', 'amount' => Money::minor($current->total_cost)],
@@ -130,6 +151,9 @@ class ManageOpeningDraftAction
             if (($data['action'] ?? '') === 'cancel') {
                 $current->update(['status' => 'cancelled', 'version' => $current->version + 1]);
             } else {
+                if (isset($data['opening_date'])) {
+                    OperationContext::date($branch, $data['opening_date'], false);
+                }
                 $items = $current->items()->get()->keyBy('id');
                 if (count($data['rows']) !== $items->count()) {
                     throw ValidationException::withMessages(['rows' => 'أرسل جميع سطور المسودة.']);
@@ -146,7 +170,8 @@ class ManageOpeningDraftAction
                     $quantity += $count;
                     $total += Money::multiply($cost, $count);
                 }
-                $current->update(['total_quantity' => $quantity, 'total_cost' => Money::format($total), 'version' => $current->version + 1]);
+                $current->update(['opening_date' => $data['opening_date'] ?? $current->opening_date,
+                    'total_quantity' => $quantity, 'total_cost' => Money::format($total), 'version' => $current->version + 1]);
             }
             OperationContext::audit($current, $actor, 'opening.draft_changed', $data['reason'] ?? null);
 

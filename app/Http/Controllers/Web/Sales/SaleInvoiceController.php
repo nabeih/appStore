@@ -31,7 +31,7 @@ class SaleInvoiceController extends Controller
         $query = SaleInvoice::whereIn('branch_id', $branches->pluck('id'))->withCount(['returns' => fn ($q) => $q->where('status', 'approved')]);
         app(ModuleSearch::class)->documents($query, $filters, 'SL', ['customer_name', 'cashier_name', 'notes']);
         if (! empty($filters['payment_status'])) {
-            $raw = 'total_minor + released_minor';
+            $raw = 'total_minor + released_minor + discount_recovered_minor';
             $paid = 'returned_minor + paid_minor';
             match ($filters['payment_status']) {
                 'paid' => $query->whereRaw("$raw <= $paid")->whereNotIn('status', ['draft', 'cancelled']),

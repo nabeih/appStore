@@ -61,6 +61,69 @@ all('[data-cart-open]').forEach(button => button.addEventListener('click', () =>
 saveCart(); renderCart(find('[data-cart-drawer-items]'));
 const product = find('[data-add-product]');
 if (product) {
+    const gallery = find('[data-product-gallery]');
+    const galleryPhotos = all('[data-gallery-photo]', gallery);
+    const galleryDialog = find('[data-gallery-dialog]', gallery);
+    const galleryForColor = colorId => galleryPhotos.filter(photo => Number(photo.dataset.colorPhoto) === colorId);
+    const activePhoto = () => galleryPhotos.find(photo => !photo.hidden);
+    const selectPhoto = (colorId, imageId = null) => {
+        const images = galleryForColor(colorId);
+        const selected = images.find(photo => photo.dataset.galleryPhoto === String(imageId)) || images[0];
+        const selectedImage = selected && find('img', selected);
+        if (selectedImage?.dataset.optimized && selectedImage.getAttribute('src') !== selectedImage.dataset.optimized) selectedImage.src = selectedImage.dataset.optimized;
+        all('[data-color-photo]', gallery).forEach(photo => { photo.hidden = images.length ? photo !== selected : Number(photo.dataset.colorPhoto) !== colorId; });
+        all('[data-gallery-image]', gallery).forEach(button => {
+            button.hidden = Number(button.dataset.galleryColor) !== colorId;
+            button.setAttribute('aria-pressed', String(button.dataset.galleryImage === selected?.dataset.galleryPhoto));
+        });
+        const thumbnail = find(`[data-gallery-image="${selected?.dataset.galleryPhoto}"] img`, gallery);
+        product.dataset.productImage = thumbnail?.src || '';
+        if (galleryDialog?.open && selected) {
+            const source = find('img', selected);
+            const large = find('[data-gallery-large]', galleryDialog);
+            large.src = source.src; large.alt = source.alt;
+        }
+    };
+    const stepPhoto = direction => {
+        const current = activePhoto(); if (!current) return;
+        const images = galleryForColor(Number(current.dataset.colorPhoto));
+        const next = images[(images.indexOf(current) + direction + images.length) % images.length];
+        selectPhoto(Number(current.dataset.colorPhoto), next.dataset.galleryPhoto);
+    };
+    all('[data-gallery-image]', gallery).forEach(button => button.addEventListener('click', () => {
+        const radio = all('[name=product_color]', product).find(input => input.value === button.dataset.galleryColor);
+        if (radio && !radio.checked) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); }
+        selectPhoto(Number(button.dataset.galleryColor), button.dataset.galleryImage);
+    }));
+    gallery?.addEventListener('click', event => { if (event.target.closest('[data-gallery-zoom-open]')) {
+        const current = activePhoto(); if (!current) return;
+        const source = find('img', current), large = find('[data-gallery-large]', galleryDialog);
+        large.src = source.src; large.alt = source.alt; showDialog(galleryDialog);
+    } });
+    find('[data-gallery-close]', gallery)?.addEventListener('click', () => closeDialog(galleryDialog));
+    find('[data-gallery-prev]', gallery)?.addEventListener('click', () => stepPhoto(-1));
+    find('[data-gallery-next]', gallery)?.addEventListener('click', () => stepPhoto(1));
+    const galleryStage = find('[data-gallery-stage]', gallery);
+    let dragStart = null;
+    let galleryDragged = false;
+    galleryStage?.addEventListener('pointerdown', event => {
+        dragStart = event.clientX;
+    });
+    galleryStage?.addEventListener('pointerup', event => {
+        if (dragStart === null) return;
+        const distance = event.clientX - dragStart; dragStart = null;
+        if (Math.abs(distance) > 45) {
+            galleryDragged = true;
+            stepPhoto(distance > 0 ? 1 : -1);
+            window.setTimeout(() => { galleryDragged = false; }, 0);
+        }
+    });
+    galleryStage?.addEventListener('pointercancel', () => { dragStart = null; });
+    galleryStage?.addEventListener('click', event => {
+        if (!galleryDragged) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    }, true);
     const select = product.elements.variant;
     const add = find('button[type=submit]', product);
     let options = [];
@@ -71,8 +134,7 @@ if (product) {
         const updateSelection = () => {
             const color = find('[name=product_color]:checked', product);
             const colorId = Number(color?.value);
-            all('[data-color-photo]').forEach(photo => { photo.hidden = Number(photo.dataset.colorPhoto) !== colorId; });
-            all('[data-gallery-color]').forEach(button => button.setAttribute('aria-pressed', String(Number(button.dataset.galleryColor) === colorId)));
+            selectPhoto(colorId);
             find('[data-color-name]').textContent = color?.dataset.colorLabel || '';
             all('[data-product-size]', product).forEach(button => {
                 const available = options.some(option => option.color_id === colorId && option.size_id === Number(button.dataset.productSize) && option.available);
@@ -91,7 +153,6 @@ if (product) {
         };
         all('[name=product_color]', product).forEach(input => input.addEventListener('change', () => { selectedSize = null; updateSelection(); }));
         all('[data-product-size]', product).forEach(button => button.addEventListener('click', () => { selectedSize = Number(button.dataset.productSize); updateSelection(); }));
-        all('[data-gallery-color]').forEach(button => button.addEventListener('click', () => { const radio = all('[name=product_color]', product).find(input => input.value === button.dataset.galleryColor); if (radio) { radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); } }));
         updateSelection();
     } else { add.disabled = true; }
     all('[data-quantity-change]', product).forEach(button => button.addEventListener('click', () => { product.elements.quantity.value = String(Math.min(100, Math.max(1, Number(product.elements.quantity.value) + Number(button.dataset.quantityChange)))); }));

@@ -11,6 +11,7 @@
         const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
         return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
     };
+    const normalizeMoney = value => String(value ?? '').trim().replace(/[٠-٩۰-۹]/g, digit => '01234567890123456789'['٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)]).replace(/٫/g, '.');
     async function request(url, options = {}) {
         const { data, ...init } = options;
         const response = await fetch(url, { ...init, body: data === undefined ? init.body : JSON.stringify(data),
@@ -37,7 +38,7 @@
         accounts.forEach(account => { const option = new Option(account.name, account.id); option.dataset.type = account.type; select.append(option); });
         select.value = initial.account_id || accounts[0]?.id || ''; accountLabel.append(select);
         const amountLabel = element('label', '', 'المبلغ / المسلّم نقدًا'); const amount = element('input'); amount.type = 'text'; amount.inputMode = 'decimal';
-        amount.dataset.paymentAmount = ''; amount.value = initial.amount ?? ''; amount.placeholder = 'كامل المبلغ'; amountLabel.append(amount);
+        amount.dataset.paymentAmount = ''; amount.classList.add('sale-money-input'); amount.dir = 'ltr'; amount.value = initial.amount ?? ''; amount.placeholder = 'كامل المبلغ'; amount.addEventListener('input', () => { amount.value = normalizeMoney(amount.value); }); amountLabel.append(amount);
         const remove = element('button', '', '×'); remove.type = 'button'; remove.setAttribute('aria-label', 'إزالة وسيلة القبض');
         remove.addEventListener('click', () => { row.remove(); row.dispatchEvent(new Event('removed')); });
         const confirmedLabel = element('label', 'sale-check'); const confirmed = element('input'); confirmed.type = 'checkbox'; confirmed.dataset.paymentConfirmed = '';
@@ -64,7 +65,12 @@
         const declaration = form.querySelector('[data-progressive-opening]');
         if (declaration?.querySelector('[data-progressive-confirmed]')?.checked) {
             const counted = declaration.querySelector('[data-progressive-counted]').value;
-            data.progressive_opening = { counted_at: counted ? new Date(counted).toISOString() : '', evidence: declaration.querySelector('[data-progressive-evidence]').value, confirmed: true };
+            data.progressive_opening = { kind: 'late_unrecorded', counted_at: counted ? new Date(counted).toISOString() : '', evidence: declaration.querySelector('[data-progressive-evidence]').value, confirmed: true };
+            const physicalCounts = {};
+            form.querySelectorAll('[data-progressive-physical]').forEach(input => {
+                if (input.value !== '') physicalCounts[input.dataset.progressivePhysical] = input.value;
+            });
+            if (Object.keys(physicalCounts).length) data.progressive_opening.physical_counts = physicalCounts;
         }
         ['goods_confirmed', 'funds_confirmed', 'confirm_opening', 'confirmed'].forEach(key => { const input = form.elements.namedItem(key); if (input?.type === 'checkbox') data[key] = input.checked; });
         if (form.querySelector('[data-refund-rows]')) data.refund_payments = payments(form.querySelector('[data-refund-rows]'), 'refund_payments');
@@ -77,5 +83,5 @@
         } catch (failure) { error(form, failure); }
         finally { delete form.dataset.busy; form.querySelectorAll('fieldset, button').forEach(node => node.disabled = false); }
     });
-    window.SalesUI = { element, uuid, request, error, paymentRow, payments };
+    window.SalesUI = { element, uuid, request, error, paymentRow, payments, normalizeMoney };
 })();

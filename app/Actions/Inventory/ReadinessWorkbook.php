@@ -2,6 +2,7 @@
 
 namespace App\Actions\Inventory;
 
+use App\Models\Branch;
 use App\Support\Sales\Money;
 use Generator;
 use Illuminate\Database\Eloquent\Builder;
@@ -31,6 +32,33 @@ class ReadinessWorkbook
                     $row['recorded_value_minor'] === null ? 'غير معتمدة' : 'مسجلة؛ راجع المطابقة', $row['recommended_action'], implode('؛ ', $row['issues'])];
             }
         }
+    }
+
+    private function branchName(int|string|null $branchId): string
+    {
+        if ($branchId === null) {
+            return '??? ????';
+        }
+
+        return Branch::query()->whereKey((int) $branchId)->value('name') ?? '??? ????';
+    }
+
+    /** @param array<string, mixed> $row */
+    private function reviewText(array $row): string
+    {
+        $labels = ['code' => '?????', 'message' => '???????', 'number' => '??? ???????', 'kind' => '?????', 'id' => '???????', 'source' => '??????'];
+        $parts = [];
+        foreach ($row as $key => $value) {
+            if (is_array($value)) {
+                $value = implode('? ', array_map(static fn (mixed $item): string => is_scalar($item) ? (string) $item : '??? ????', $value));
+            }
+            if ($value === null || $value === '') {
+                $value = '??? ????';
+            }
+            $parts[] = ($labels[$key] ?? '????? ?????').': '.$value;
+        }
+
+        return implode('? ', $parts);
     }
 
     private function sourceRows(Builder $query): Generator
@@ -88,7 +116,7 @@ class ReadinessWorkbook
             $sheets['ذمم العملاء'][] = [$report['branch'], self::money($report['receivables_minor']), self::money($report['customer_credit_minor'])];
             foreach (['quarantine_issues', 'document_movement_issues'] as $kind) {
                 foreach ($report[$kind] as $row) {
-                    $sheets['تفاصيل المراجعة'][] = [$report['branch'], $kind, json_encode($row, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)];
+                    $sheets['تفاصيل المراجعة'][] = [$report['branch'], $kind, $this->reviewText($row)];
                 }
             }
         }
@@ -104,10 +132,10 @@ class ReadinessWorkbook
             'دفعات الموردين' => [['الفاتورة', 'رقم الدفعة', 'المبلغ', 'التاريخ', 'الطريقة المسجلة', 'المرجع', 'سبب المراجعة']],
             'أرصدة الحسابات' => [['الحساب', 'رقم الحساب', 'التاريخ', 'مدين', 'دائن']], 'ملاحظات' => [['تنبيه', 'التفاصيل']]];
         foreach ($report['documents'] as $row) {
-            $sheets['مستندات الانتقال'][] = [$row['kind'], (string) $row['id'], (string) $row['branch_id'], $row['date'], $row['label'], $row['posted'] ? 'مسجل' : 'غير مسجل؛ يحتاج مراجعة منفصلة'];
+            $sheets['مستندات الانتقال'][] = [$row['kind'], (string) $row['id'], $this->branchName($row['branch_id']), $row['date'], $row['label'], $row['posted'] ? 'مسجل' : 'غير مسجل؛ يحتاج مراجعة منفصلة'];
         }
         foreach ($report['invoices'] as $row) {
-            $sheets['المشتريات'][] = [$row['number'], (string) $row['branch_id'], $row['supplier'], $row['date'], self::money($row['invoice_minor']), self::money($row['paid_cache_minor']), self::money($row['payments_minor']), self::money($row['remaining_minor'])];
+            $sheets['المشتريات'][] = [$row['number'], $this->branchName($row['branch_id']), $row['supplier'], $row['date'], self::money($row['invoice_minor']), self::money($row['paid_cache_minor']), self::money($row['payments_minor']), self::money($row['remaining_minor'])];
             foreach ($row['items'] as $item) {
                 $sheets['أصناف المشتريات'][] = [$row['number'], $item['sku'], $item['document_quantity'], self::money($item['document_value_minor']), $item['movement_quantity'], self::money($item['movement_value_minor'])];
             }

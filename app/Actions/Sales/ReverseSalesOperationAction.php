@@ -6,6 +6,7 @@ use App\Actions\Finance\ManageFinancialAccountsAction;
 use App\Actions\Finance\PostJournalAction;
 use App\Actions\Inventory\StockLedger;
 use App\Models\CustomerReceipt;
+use App\Models\InventoryDamageCase;
 use App\Models\JournalEntry;
 use App\Models\SaleExchange;
 use App\Models\SaleInvoice;
@@ -91,6 +92,10 @@ class ReverseSalesOperationAction
             $ownReceipts = CustomerReceipt::where('origin', 'return')->where('origin_id', $current->id)->where('status', 'approved')->get();
             if ($current->creditUsages()->whereHas('receipt', fn ($query) => $query->where('status', 'approved')->whereNotIn('id', $ownReceipts->pluck('id')))->exists()) {
                 $this->fail('استُخدم الرصيد الدائن في عملية لاحقة. اعكس تلك التسوية أولًا.');
+            }
+            if ($current->discount_recovered_minor > 0 && $current->invoice->allocations()
+                ->whereHas('receipt', fn ($query) => $query->where('status', 'approved')->where('created_at', '>', $current->created_at))->exists()) {
+                $this->fail('سُدد فرق الخصم الناتج عن هذا المرتجع في قبض لاحق. اعكس سند القبض اللاحق أولًا.');
             }
             $items = $current->items()->with('saleItem')->get();
             $movements = StockMovement::where('source_type', SaleReturnItem::class)->whereIn('source_id', $items->pluck('id'))->where('movement_type', 'sale_return')->get();
@@ -182,14 +187,21 @@ class ReverseSalesOperationAction
         foreach ($items as $item) {
             $saleItem = $item->saleItem;
             $bucket = match ($item->condition) {
-                'resellable' => 'available', 'inspection' => 'quarantine', 'damaged' => 'damaged'
+                'resellable' => 'available', 'inspection', 'repair' => 'quarantine', 'damaged' => 'damaged'
             };
             $this->stock->move($positions->get($saleItem->product_variant_id), -$item->quantity, -$item->recoverable_minor,
                 $bucket, $item, 'sale_return_reversal', $actor, OperationContext::today());
             $saleItem->decrement('returned_quantity', $item->quantity);
+            if ($damageCase = InventoryDamageCase::where('sale_return_item_id', $item->id)->lockForUpdate()->first()) {
+                if ($damageCase->events()->exists() || $damageCase->remaining_quantity !== $damageCase->initial_quantity) {
+                    $this->fail('تمت معالجة بعض القطع المعزولة بعد المرتجع. اعكس معالجة التالف أولًا.');
+                }
+                $damageCase->update(['status' => 'reversed', 'remaining_quantity' => 0, 'carrying_value_minor' => 0, 'recoverable_value_minor' => 0]);
+            }
         }
         $invoice = SaleInvoice::whereKey($return->sale_invoice_id)->lockForUpdate()->firstOrFail();
         $invoice->decrement('returned_minor', $return->total_minor);
+        $invoice->decrement('discount_recovered_minor', $return->discount_recovered_minor);
         $invoice->decrement('released_minor', $return->credit_minor);
         $this->journal->reverse($this->entry($return, 'return'), $actor, $reason, OperationContext::today());
         $return->update(['status' => 'reversed', 'reversed_at' => now()]);

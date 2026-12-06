@@ -101,8 +101,11 @@ class FinanceReviewController extends Controller
         $reconciliation = app(FinanceReports::class)->supplier($supplier->id, $branchId);
         $entries = JournalLine::where('supplier_id', $supplier->id)->whereHas('entry', fn ($q) => $q->where('branch_id', $branchId))
             ->whereHas('account', fn ($q) => $q->where('code', 'supplier_payables'))->with('entry')->latest('id')->paginate(25)->withQueryString();
+        $receivableEntries = JournalLine::where('supplier_id', $supplier->id)->whereHas('entry', fn ($q) => $q->where('branch_id', $branchId))
+            ->whereHas('account', fn ($q) => $q->where('code', 'supplier_receivables'))->with('entry')->latest('id')
+            ->paginate(25, ['*'], 'receivables_page')->withQueryString();
 
-        return view('finance.review.supplier', compact('supplier', 'branches', 'branchId', 'reconciliation', 'entries'));
+        return view('finance.review.supplier', compact('supplier', 'branches', 'branchId', 'reconciliation', 'entries', 'receivableEntries'));
     }
 
     public function reversePayment(Request $request, SupplierPayment $payment, ReverseSupplierPaymentAction $action): JsonResponse

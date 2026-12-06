@@ -1,0 +1,3 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="csrf-token" content="{{ csrf_token() }}"><title>@yield('title')</title>
+<link rel="stylesheet" href="{{ asset('assets/admin/css/style.css') }}"><link rel="stylesheet" href="{{ asset('assets/admin/css/pages/store/commerce.css') }}"><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">@stack('styles')
+</head><body class="laravel-admin store-order-embedded">@yield('content')@stack('scripts')</body></html>

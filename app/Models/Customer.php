@@ -22,4 +22,9 @@ class Customer extends Model
     {
         return $this->hasMany(CustomerReceipt::class);
     }
+
+    public function independentDebts(): HasMany
+    {
+        return $this->hasMany(IndependentDebt::class);
+    }
 }

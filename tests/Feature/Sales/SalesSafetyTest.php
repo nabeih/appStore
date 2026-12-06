@@ -100,12 +100,29 @@ class SalesSafetyTest extends SalesTestCase
         $variant = $this->stock();
         $invoice = $this->sale($variant);
         $item = $invoice->items()->first();
-        app(ReturnSaleAction::class)->execute($invoice, $this->returnData($invoice, 1, ['rows' => [['sale_item_id' => $item->id, 'quantity' => 1, 'condition' => 'inspection']]]), $this->owner);
-        app(ReturnSaleAction::class)->execute($invoice, $this->returnData($invoice, 1, ['rows' => [['sale_item_id' => $item->id, 'quantity' => 1, 'condition' => 'damaged']]]), $this->owner);
+        app(ReturnSaleAction::class)->execute($invoice, $this->returnData($invoice, 1, ['rows' => [['sale_item_id' => $item->id, 'quantity' => 1, 'condition' => 'inspection', 'damage_reason' => 'فحص حالة القطعة']]]), $this->owner);
+        app(ReturnSaleAction::class)->execute($invoice, $this->returnData($invoice, 1, ['rows' => [['sale_item_id' => $item->id, 'quantity' => 1, 'condition' => 'damaged', 'damage_reason' => 'تلف مثبت']]]), $this->owner);
         $this->assertDatabaseHas('inventories', ['product_variant_id' => $variant->id, 'quantity' => 8, 'quarantined_quantity' => 1, 'quarantined_value_minor' => 2000, 'damaged_quantity' => 1]);
+        $this->assertDatabaseHas('inventory_damage_cases', ['status' => 'damaged', 'initial_cost_minor' => 2000, 'recoverable_value_minor' => 2000]);
         $this->assertSame(2000, $this->balance('quarantine'));
-        $this->assertSame(2000, $this->balance('inventory_loss'));
+        $this->assertSame(0, $this->balance('inventory_loss'));
         $this->assertSame(0, $this->balance('cogs'));
+    }
+
+    public function test_damaged_return_rejects_recoverable_value_above_historical_cost_with_field_message(): void
+    {
+        $variant = $this->stock();
+        $invoice = $this->sale($variant);
+        $item = $invoice->items()->firstOrFail();
+
+        try {
+            app(ReturnSaleAction::class)->prepare($invoice, $this->returnData($invoice, 1, [
+                'rows' => [['sale_item_id' => $item->id, 'quantity' => 1, 'condition' => 'damaged', 'damage_reason' => 'تلف مثبت', 'recoverable_value' => '21.00']],
+            ]), $this->owner);
+            $this->fail('Expected the recoverable value limit to be enforced.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('20.00', (string) $exception->errors()['rows.0.recoverable_value'][0]);
+        }
     }
 
     public function test_sale_reversal_returns_goods_and_refunds_once_without_deleting_original_documents(): void
@@ -201,7 +218,11 @@ class SalesSafetyTest extends SalesTestCase
         $this->get(route('sales.invoices.show', $invoice))->assertOk();
         $this->get(route('sales.invoices.print', $invoice))->assertOk()->assertDontSee('التكلفة المحفوظة');
         $this->get(route('customers.show', $this->customer))->assertOk();
-        $this->get(route('sales.returns.create', $invoice))->assertOk();
+        $this->get(route('sales.returns.create', $invoice))->assertOk()
+            ->assertSee('data-return-selected')
+            ->assertSee('data-return-split')
+            ->assertSee('return-select-all')
+            ->assertSee('data-return-details');
         $this->get(route('sales.exchanges.create', $invoice))->assertOk();
         $this->assertSame($counts, [DB::table('journal_entries')->count(), DB::table('stock_movements')->count()]);
     }

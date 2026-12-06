@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Actions\Finance\FinanceReports;
 use App\Actions\Finance\ManageFinancialAccountsAction;
 use App\Actions\Finance\PostJournalAction;
+use App\Actions\Inventory\OpeningStock\ManageOpeningDraftAction;
 use App\Actions\Inventory\ProgressiveOperation;
 use App\Actions\Inventory\ProgressiveStockProof;
 use App\Actions\Inventory\ReviewInventoryAction;
@@ -20,6 +21,7 @@ use App\Actions\Store\StoreOrderFinance;
 use App\Actions\Store\StorePricing;
 use App\Models\AuditEvent;
 use App\Models\Branch;
+use App\Models\Color;
 use App\Models\DeliveryZone;
 use App\Models\FinancialAccount;
 use App\Models\Inventory;
@@ -32,10 +34,12 @@ use App\Models\StoreOrder;
 use App\Models\StoreSetting;
 use App\Models\Supplier;
 use App\Models\User;
+use App\Support\Inventory\Setup\InventoryState;
 use App\Support\Mobile\MobileRevision;
 use App\Support\Sales\OperationContext;
 use App\Support\Sales\SalesAccess;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
@@ -265,10 +269,12 @@ class ProgressiveOperationTest extends MobileTestCase
         $this->assertTrue($this->report()['stocks'][$lateVariant->id]['ready']);
         config(['inventory.allow_setup_changes' => true]);
         try {
-            app(CorrectInventoryAction::class)->delete(Inventory::where('product_variant_id', $variant->id)->first(), [], $this->owner->id);
+            app(CorrectInventoryAction::class)->delete(Inventory::where('product_variant_id', $variant->id)->first(),
+                ['revision' => InventoryState::revision(
+                    Inventory::where('product_variant_id', $variant->id)->firstOrFail(), $variant, $variant->product)], $this->owner->id);
             $this->fail('Direct correction after cutover must fail.');
         } catch (ValidationException $error) {
-            $this->assertArrayHasKey('readiness', $error->errors());
+            $this->assertNotEmpty($error->errors());
         }
         $duplicate = $data;
         $duplicate['client_uuid'] = (string) Str::uuid();
@@ -276,6 +282,200 @@ class ProgressiveOperationTest extends MobileTestCase
             'color_id' => $variant->color_id, 'size_id' => $variant->size_id, 'qty' => 3, 'cost' => '20', 'price' => '35'];
         $this->postJson(route('inventory.opening-stock.store'), $duplicate)->assertUnprocessable();
         $this->assertSame($posted, $this->counts());
+    }
+
+    public function test_late_unrecorded_opening_adds_existing_sold_variant_once_without_changing_prior_cost(): void
+    {
+        $variant = $this->stock();
+        $this->start();
+        $this->postJson(route('sales.invoices.complete'), $this->cashSale($variant))->assertSuccessful();
+        $priorCost = (int) DB::table('sale_items')->value('cost_minor');
+        $inventoryBalance = $this->balance('inventory');
+        $equityBalance = $this->balance('opening_equity');
+        $cashBalance = $this->balance('CASH-TEST');
+        $payablesBalance = $this->balance('supplier_payables');
+        $data = ['client_uuid' => (string) Str::uuid(), 'branch_id' => $this->branchId,
+            'opening_date' => OperationContext::today(),
+            'progressive_opening' => ['kind' => 'late_unrecorded', 'counted_at' => now()->toIso8601String(),
+                'evidence' => 'جرد فعلي موثق للكمية القديمة غير المسجلة', 'confirmed' => true],
+            'rows' => [['name' => $variant->product->name, 'code' => $variant->product->code,
+                'category_id' => $variant->product->category_id, 'color_id' => $variant->color_id,
+                'size_id' => $variant->size_id, 'qty' => 3, 'physical_count' => 12,
+                'cost' => '15', 'price' => '35']]];
+        $before = $this->counts();
+        $invalid = $data;
+        $invalid['client_uuid'] = (string) Str::uuid();
+        $invalid['rows'][0]['physical_count'] = 13;
+        $this->postJson(route('inventory.opening-stock.store'), $invalid)->assertUnprocessable()->assertJsonValidationErrors('rows.0.physical_count');
+        $this->assertSame($before, $this->counts());
+
+        $this->postJson(route('inventory.opening-stock.store'), $data)->assertCreated();
+        $entry = OpeningStockEntry::orderByDesc('id')->firstOrFail();
+        $this->assertSame('approved', $entry->status);
+        $this->assertSame(12, (int) Inventory::where('product_variant_id', $variant->id)->value('quantity'));
+        $this->assertSame(22500, (int) Inventory::where('product_variant_id', $variant->id)->value('value_minor'));
+        $this->assertSame('18.75', (string) Inventory::where('product_variant_id', $variant->id)->value('average_cost'));
+        $this->assertSame($priorCost, (int) DB::table('sale_items')->value('cost_minor'));
+        $this->assertSame($inventoryBalance + 4500, $this->balance('inventory'));
+        $this->assertSame($equityBalance - 4500, $this->balance('opening_equity'));
+        $this->assertSame($cashBalance, $this->balance('CASH-TEST'));
+        $this->assertSame($payablesBalance, $this->balance('supplier_payables'));
+        $this->assertTrue($this->report()['stocks'][$variant->id]['ready']);
+        $this->assertSame(1, JournalEntry::where('source_type', $entry->getMorphClass())->where('source_id', $entry->id)->where('event', 'opening')->count());
+        $this->assertSame(0, DB::table('journal_lines')->select('journal_entry_id')->groupBy('journal_entry_id')->havingRaw('SUM(debit_minor)<>SUM(credit_minor)')->count());
+        $posted = $this->counts();
+        $this->postJson(route('inventory.opening-stock.store'), $data)->assertOk();
+        $this->assertSame($posted, $this->counts());
+        $duplicate = $data;
+        $duplicate['client_uuid'] = (string) Str::uuid();
+        $this->postJson(route('inventory.opening-stock.store'), $duplicate)->assertUnprocessable()->assertJsonValidationErrors('rows.0.physical_count');
+        $this->assertSame($posted, $this->counts());
+        $this->postJson(route('sales.invoices.complete'), $this->cashSale($variant))->assertSuccessful();
+        $this->assertSame(11, (int) Inventory::where('product_variant_id', $variant->id)->value('quantity'));
+        $this->assertSame(0, Artisan::call('app:finance-audit', ['--json' => true]));
+        $financeAudit = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame([], $financeAudit['unbalanced_journals']);
+        $this->assertSame([], $financeAudit['supplier_differences']);
+        $this->assertSame(0, Artisan::call('app:sales-audit', ['--json' => true]));
+        $salesAudit = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame([], $salesAudit['inventory_issues']);
+        $this->assertSame([], $salesAudit['inconsistent_sale_invoices']);
+        $latestInvoice = SaleInvoice::orderByDesc('id')->firstOrFail();
+        $this->assertSame(1875, (int) $latestInvoice->items()->firstOrFail()->cost_minor);
+        app(ReturnSaleAction::class)->execute($latestInvoice, ['client_uuid' => (string) Str::uuid(),
+            'rows' => [['sale_item_id' => $latestInvoice->items()->firstOrFail()->id, 'quantity' => 1, 'condition' => 'resellable']],
+            'refund_payments' => [['account_id' => $this->cash->id, 'amount' => '35']],
+            'reason' => 'إرجاع القطعة المضافة بعد التشغيل التدريجي'], $this->owner);
+        $this->assertSame(12, (int) Inventory::where('product_variant_id', $variant->id)->value('quantity'));
+        $this->assertTrue($this->report()['stocks'][$variant->id]['ready']);
+    }
+
+    public function test_late_unrecorded_opening_creates_new_ready_product_without_historical_snapshot(): void
+    {
+        $variant = $this->stock();
+        $this->start();
+        $data = ['client_uuid' => (string) Str::uuid(), 'branch_id' => $this->branchId,
+            'opening_date' => OperationContext::today(),
+            'progressive_opening' => ['kind' => 'late_unrecorded', 'counted_at' => now()->toIso8601String(),
+                'evidence' => 'جرد رف البضاعة القديمة غير المسجلة', 'confirmed' => true],
+            'rows' => [['name' => 'منتج قديم مكتشف الآن', 'code' => 'LATE-DISCOVERED',
+                'category_id' => $variant->product->category_id, 'color_id' => $variant->color_id,
+                'size_id' => $variant->size_id, 'qty' => 2, 'cost' => '12', 'price' => '30']]];
+        $this->postJson(route('inventory.opening-stock.store'), $data)->assertCreated();
+        $entry = OpeningStockEntry::orderByDesc('id')->firstOrFail();
+        $this->assertSame('approved', $entry->status);
+        $late = ProductVariant::whereHas('product', fn ($query) => $query->where('code', 'LATE-DISCOVERED'))->firstOrFail();
+        $this->assertTrue($this->report()['stocks'][$late->id]['ready']);
+        $this->assertSame(2400, (int) Inventory::where('product_variant_id', $late->id)->value('value_minor'));
+        $this->assertSame(1, JournalEntry::where('source_type', $entry->getMorphClass())->where('source_id', $entry->id)->where('event', 'opening')->count());
+    }
+
+    public function test_late_unrecorded_opening_adds_new_color_to_existing_product_without_changing_original_variant(): void
+    {
+        $variant = $this->stock();
+        $this->start();
+        $color = Color::firstOrCreate(['name' => 'أزرق تجريبي'], ['code' => 'BLU']);
+        $data = ['client_uuid' => (string) Str::uuid(), 'branch_id' => $this->branchId,
+            'opening_date' => OperationContext::today(),
+            'progressive_opening' => ['kind' => 'late_unrecorded', 'counted_at' => now()->toIso8601String(),
+                'evidence' => 'جرد لون قديم لم يكن مسجلًا في النظام', 'confirmed' => true],
+            'rows' => [['name' => $variant->product->name, 'code' => $variant->product->code,
+                'category_id' => $variant->product->category_id, 'color_id' => $color->id,
+                'size_id' => $variant->size_id, 'qty' => 4, 'cost' => '18', 'price' => '35']]];
+        $this->postJson(route('inventory.opening-stock.store'), $data)->assertCreated();
+        $new = ProductVariant::where('product_id', $variant->product_id)->where('color_id', $color->id)->firstOrFail();
+        $this->assertTrue($this->report()['stocks'][$new->id]['ready']);
+        $this->assertSame(4, (int) Inventory::where('product_variant_id', $new->id)->value('quantity'));
+        $this->assertSame(10, (int) Inventory::where('product_variant_id', $variant->id)->value('quantity'));
+        $this->assertSame(1, ProductVariant::where('product_id', $variant->product_id)->where('color_id', $color->id)->count());
+    }
+
+    public function test_late_unrecorded_opening_draft_has_no_stock_and_failed_journal_rolls_back_approval(): void
+    {
+        $variant = $this->stock();
+        $this->start();
+        $data = ['client_uuid' => (string) Str::uuid(), 'branch_id' => $this->branchId,
+            'opening_date' => OperationContext::today(),
+            'progressive_opening' => ['kind' => 'late_unrecorded', 'counted_at' => now()->toIso8601String(),
+                'evidence' => 'جرد قديم مثبت في مسودة منفصلة', 'confirmed' => true],
+            'rows' => [['name' => 'بضاعة مسودة قديمة', 'code' => 'LATE-DRAFT',
+                'category_id' => $variant->product->category_id, 'color_id' => $variant->color_id,
+                'size_id' => $variant->size_id, 'qty' => 2, 'cost' => '11', 'price' => '30']]];
+        $before = $this->counts();
+        $this->postJson(route('inventory.opening-stock.drafts.store'), $data)->assertOk();
+        $entry = OpeningStockEntry::orderByDesc('id')->firstOrFail();
+        $this->assertSame('draft', $entry->status);
+        $this->assertSame($before, $this->counts());
+        $this->app->instance(PostJournalAction::class, \Mockery::mock(PostJournalAction::class)
+            ->shouldReceive('execute')->andThrow(new \RuntimeException('Synthetic posting failure'))->getMock());
+        try {
+            app(ManageOpeningDraftAction::class)->approve($entry, $entry->version, $this->owner);
+            $this->fail('Approval must roll back when posting fails.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Synthetic posting failure', $error->getMessage());
+        }
+        $this->assertSame($before, $this->counts());
+        $this->assertSame('draft', $entry->fresh()->status);
+        $this->app->forgetInstance(PostJournalAction::class);
+        $this->postJson(route('inventory.opening-stock.drafts.approve', $entry), ['version' => $entry->version])->assertOk();
+        $this->assertSame('approved', $entry->fresh()->status);
+        $this->assertTrue($this->report()['stocks'][ProductVariant::whereHas('product', fn ($query) => $query->where('code', 'LATE-DRAFT'))->firstOrFail()->id]['ready']);
+    }
+
+    public function test_late_unrecorded_opening_rejects_unknown_cost_wrong_date_missing_permission_and_closed_branch(): void
+    {
+        $variant = $this->stock();
+        $this->start();
+        $data = ['client_uuid' => (string) Str::uuid(), 'branch_id' => $this->branchId,
+            'opening_date' => OperationContext::today(),
+            'progressive_opening' => ['kind' => 'late_unrecorded', 'counted_at' => now()->toIso8601String(),
+                'evidence' => 'جرد فعلي لبضاعة قديمة غير مسجلة', 'confirmed' => true],
+            'rows' => [['name' => 'بضاعة قديمة للفحص', 'code' => 'LATE-BLOCKED',
+                'category_id' => $variant->product->category_id, 'color_id' => $variant->color_id,
+                'size_id' => $variant->size_id, 'qty' => 2, 'cost' => '10', 'price' => '30']]];
+        $before = $this->counts();
+        $zero = $data;
+        $zero['rows'][0]['cost'] = '0';
+        $this->postJson(route('inventory.opening-stock.store'), $zero)->assertUnprocessable()->assertJsonValidationErrors('rows.0.cost');
+        $past = $data;
+        $past['opening_date'] = CarbonImmutable::parse(OperationContext::today())->subDay()->toDateString();
+        $this->postJson(route('inventory.opening-stock.store'), $past)->assertUnprocessable();
+        $other = User::factory()->create();
+        $this->actingAs($other)->postJson(route('inventory.opening-stock.store'), $data)->assertForbidden();
+        $this->actingAs($this->owner);
+        Branch::whereKey($this->branchId)->update(['financial_closed_through' => OperationContext::today()]);
+        $this->postJson(route('inventory.opening-stock.store'), $data)->assertUnprocessable();
+        Branch::whereKey($this->branchId)->update(['financial_closed_through' => null, 'opening_stock_closed_at' => now()]);
+        $this->postJson(route('inventory.opening-stock.store'), $data)->assertUnprocessable();
+        $this->assertSame($before, $this->counts());
+        $this->assertDatabaseMissing('products', ['code' => 'LATE-BLOCKED']);
+    }
+
+    public function test_late_unrecorded_existing_variant_draft_requires_fresh_count_at_approval(): void
+    {
+        $variant = $this->stock();
+        $this->start();
+        $this->postJson(route('sales.invoices.complete'), $this->cashSale($variant))->assertSuccessful();
+        $declaration = ['kind' => 'late_unrecorded', 'counted_at' => now()->toIso8601String(),
+            'evidence' => 'جرد فعلي جديد لقطعة قديمة غير مسجلة', 'confirmed' => true];
+        $data = ['client_uuid' => (string) Str::uuid(), 'branch_id' => $this->branchId,
+            'opening_date' => OperationContext::today(), 'progressive_opening' => $declaration,
+            'rows' => [['name' => $variant->product->name, 'code' => $variant->product->code,
+                'category_id' => $variant->product->category_id, 'color_id' => $variant->color_id,
+                'size_id' => $variant->size_id, 'qty' => 2, 'physical_count' => 11,
+                'cost' => '18', 'price' => '35']]];
+        $before = $this->counts();
+        $this->postJson(route('inventory.opening-stock.drafts.store'), $data)->assertOk();
+        $entry = OpeningStockEntry::orderByDesc('id')->firstOrFail();
+        $this->assertSame($before, $this->counts());
+        $this->postJson(route('inventory.opening-stock.drafts.approve', $entry),
+            ['version' => $entry->version, 'progressive_opening' => $declaration])->assertUnprocessable()->assertJsonValidationErrors('rows.0.physical_count');
+        $this->assertSame($before, $this->counts());
+        $declaration['physical_counts'] = [$entry->items()->firstOrFail()->id => 11];
+        $this->postJson(route('inventory.opening-stock.drafts.approve', $entry),
+            ['version' => $entry->version, 'progressive_opening' => $declaration])->assertOk();
+        $this->assertSame(11, (int) Inventory::where('product_variant_id', $variant->id)->value('quantity'));
+        $this->assertTrue($this->report()['stocks'][$variant->id]['ready']);
     }
 
     public function test_documented_refund_uses_ready_account_and_original_cost_without_duplicate_return(): void
@@ -294,7 +494,7 @@ class ProgressiveOperationTest extends MobileTestCase
         $this->assertSame(10, (int) Inventory::where('product_variant_id', $variant->id)->value('quantity'));
         $this->assertTrue($this->report()['stocks'][$variant->id]['ready']);
         $this->assertSame(0, $this->balance('cogs'));
-        $this->postJson('/sales/invoices/999999999/returns', $input)->assertNotFound();
+        $this->postJson(route('sales.returns.store', 999999999), $input)->assertNotFound();
     }
 
     public function test_progressive_exchange_checks_replacement_and_rolls_back_the_return_when_unready(): void

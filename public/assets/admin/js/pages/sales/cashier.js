@@ -43,7 +43,8 @@
         return { client_uuid: state.client_uuid, ...(state.version ? { version: state.version } : {}), branch_id: Number(el('cashier-branch').value), customer_id: state.customer_id,
             rows: state.rows.map(row => ({ product_variant_id: row.product_variant_id, quantity: row.quantity, unit_price: row.unit_price,
                 discount: row.discount || { type: 'amount', value: '0' }, price_reason: row.price_reason || null })),
-            discount: { type: el('cashier-discount-type').value, value: el('cashier-discount-value').value.trim() || '0' },
+            discount: { type: el('cashier-discount-type').value, value: el('cashier-discount-value').value.trim() || '0',
+                minimum_purchase: el('cashier-discount-minimum').value.trim() || '0' },
             reason: el('cashier-reason').value.trim() || null, notes: el('cashier-notes').value.trim() || null, payment_mode: el('cashier-payment-mode').value,
             below_minimum_confirmed: !!minimumConfirmation, below_minimum_confirmation: minimumConfirmation,
             customer_credits: el('cashier-payment-mode').value === 'credit' ? [] : [...(el('cashier-credits')?.querySelectorAll('[data-advance-id]') || [])].filter(input => input.value.trim() && !/^0+(?:\.0+)?$/.test(input.value.trim())).map((input, index) => { input.dataset.validationField = `customer_credits.${index}.amount`; return { advance_receipt_id: Number(input.dataset.advanceId), amount: input.value.trim() }; }),
@@ -65,6 +66,11 @@
             if (version !== previewVersion) return; lastPreview = result;
             Object.entries(result).forEach(([key,value]) => { const node = el('cashier-'+key.replaceAll('_','-')); if (node && typeof value === 'string') node.textContent = value+' ₪'; });
             el('cashier-lines').querySelectorAll('[data-line-total]').forEach((node,index) => node.textContent = result.lines[index]+' ₪');
+            const condition = result.discount_condition;
+            el('cashier-discount-condition').textContent = condition.minimum_purchase === '0.00'
+                ? 'الخصم غير مشروط بحد أدنى للمشتريات.'
+                : (condition.met ? `تحقق شرط الخصم: قيمة السلة المؤهلة ${condition.basis} ₪، والحد ${condition.minimum_purchase} ₪.`
+                    : `لن يطبق الخصم: قيمة السلة المؤهلة ${condition.basis} ₪ أقل من الحد ${condition.minimum_purchase} ₪.`);
             el('cashier-preview-status').textContent = 'الحساب مراجع. الاعتماد يعيد فحص السعر والرصيد والمقبوض.'; el('cashier-complete').disabled = busy;
         } catch (failure) { if (failure.name !== 'AbortError' && version === previewVersion) { el('cashier-preview-status').textContent = failure.message; ui.error(form,failure); } }
     }
@@ -232,6 +238,7 @@
     form.addEventListener('submit',event => { event.preventDefault(); if (lastPreview && !busy) confirmMinimum(); }); el('cashier-save-draft').addEventListener('click',() => { if (lastPreview?.minimum_warning && !minimumConfirmation) { ui.error(form,'راجع السلة؛ تأكيد التجاوز مطلوب قبل حفظ هذه المسودة.'); return; } save(false); });
     window.addEventListener('beforeunload',event => { if (dirty || busy) { event.preventDefault(); event.returnValue = ''; } });
     el('cashier-discount-type').value = state.discount?.type || 'amount'; el('cashier-discount-value').value = state.discount?.value || '0';
+    el('cashier-discount-minimum').value = state.discount?.minimum_purchase || '0';
     el('cashier-reason').value = state.reason || ''; el('cashier-notes').value = state.notes || ''; el('cashier-payment-mode').value = state.payment_mode || 'paid';
     el('cashier-payment-section').hidden = el('cashier-payment-mode').value === 'credit';
     if (state.payments.length) state.payments.forEach(addPayment); else if (accounts().length) addPayment();

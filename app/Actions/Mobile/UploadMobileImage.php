@@ -10,6 +10,7 @@ use App\Support\Sales\OperationContext;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class UploadMobileImage
@@ -40,8 +41,11 @@ class UploadMobileImage
                     $product = app(ReadMobileData::class)->query($actor, $input['branch_id'], 'products')->whereKey($input['product_id'])->lockForUpdate()->firstOrFail();
                     abort_unless(app(ReadMobileData::class)->query($actor, $input['branch_id'], 'variants')
                         ->where('product_id', $product->id)->where('color_id', $input['color_id'])->exists(), 404);
+                    if ($product->images()->where('color_id', $input['color_id'])->exists()) {
+                        throw ValidationException::withMessages(['image' => 'صورة هذا اللون موجودة بالفعل. أدر الصور الإضافية من شاشة المنتج.']);
+                    }
                     $savedFiles = app(StoreProductColorImagesAction::class)->execute($product, [['color_id' => $input['color_id'], 'image' => $file]]);
-                    $image = $product->images()->where('color_id', $input['color_id'])->firstOrFail();
+                    $image = $product->images()->where('color_id', $input['color_id'])->reorder()->latest('id')->firstOrFail();
                     $result = ['image_id' => $image->id, 'product_id' => $product->id, 'color_id' => $image->color_id,
                         'thumbnail_url' => $image->thumbnail_url, 'optimized_url' => $image->optimized_url];
                     OperationContext::audit($product, $actor, 'mobile.image.upload', null, ['operation_uuid' => $input['operation_uuid'], 'device_id' => $device->id]);

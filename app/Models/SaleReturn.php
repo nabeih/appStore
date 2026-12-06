@@ -8,11 +8,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class SaleReturn extends Model
 {
-    protected $fillable = ['client_uuid', 'request_hash', 'sale_invoice_id', 'customer_id', 'branch_id', 'created_by', 'approved_by', 'status', 'kind', 'transaction_date', 'total_minor', 'cost_minor', 'debt_reduction_minor', 'refund_minor', 'credit_minor', 'reason', 'reversed_at'];
+    protected $fillable = ['client_uuid', 'request_hash', 'sale_invoice_id', 'customer_id', 'branch_id', 'created_by', 'approved_by', 'status', 'kind', 'transaction_date', 'total_minor', 'discount_recovered_minor', 'discount_snapshot', 'rounding_minor', 'rounding_snapshot', 'cost_minor', 'debt_reduction_minor', 'refund_minor', 'credit_minor', 'reason', 'reversed_at'];
 
     protected function casts(): array
     {
-        return ['transaction_date' => 'date', 'reversed_at' => 'datetime'];
+        return ['transaction_date' => 'date', 'discount_snapshot' => 'array', 'rounding_snapshot' => 'array', 'reversed_at' => 'datetime'];
     }
 
     public function invoice(): BelongsTo

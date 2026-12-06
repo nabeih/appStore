@@ -16,9 +16,9 @@ class OrderTransitionRequest extends FormRequest
     {
         $base = ['operation_uuid' => ['required', 'uuid'], 'reason' => ['required', 'string', 'min:3', 'max:500']];
         if ($this->routeIs('*.payment')) {
-            return $base + ['kind' => ['required', Rule::in(['collect', 'remit', 'provider_pay'])],
+            return $base + ['kind' => ['required', Rule::in(['collect', 'remit', 'provider_pay', 'provider_offset'])],
                 'received_by' => ['required', Rule::in(['store', 'courier'])], 'amount' => ['required', 'regex:/\\A\\d{1,10}(?:\\.\\d{1,2})?\\z/'],
-                'method' => ['required', Rule::in(['cash', 'bank', 'wallet'])], 'account_id' => ['nullable', 'integer', 'min:1'],
+                'method' => ['required', Rule::in(['cash', 'bank', 'wallet', 'offset'])], 'account_id' => ['nullable', 'integer', 'min:1'],
                 'confirmed' => ['sometimes', 'boolean'], 'reference' => ['nullable', 'string', 'max:100']];
         }
 

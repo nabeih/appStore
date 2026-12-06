@@ -29,4 +29,9 @@ class Supplier extends Model
     {
         return $this->hasMany(SupplierDebtSettlement::class);
     }
+
+    public function independentDebts(): HasMany
+    {
+        return $this->hasMany(IndependentDebt::class);
+    }
 }

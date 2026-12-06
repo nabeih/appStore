@@ -25,8 +25,9 @@ class SaleReturnController extends Controller
         abort_unless($invoice->status === 'approved', 409);
         $invoice->load('items');
         $accounts = FinancialAccount::where('branch_id', $invoice->branch_id)->where('is_active', true)->whereIn('type', ['cash', 'bank', 'wallet'])->get(['id', 'name', 'type']);
+        $canReviewCost = $request->user()->can('sales.view_cost');
 
-        return view('sales.returns.form', compact('invoice', 'accounts'));
+        return view('sales.returns.form', compact('invoice', 'accounts', 'canReviewCost'));
     }
 
     public function preview(ReturnSaleRequest $request, SaleInvoice $invoice, ReturnSaleAction $return): JsonResponse
@@ -35,7 +36,12 @@ class SaleReturnController extends Controller
 
         return response()->json(['total' => Money::format($plan['total']), 'debt_reduction' => Money::format($plan['debt']),
             'credit_created' => Money::format($plan['credit']), 'refund' => Money::format($plan['refund']['paid']),
-            'credit_remaining' => Money::format($plan['credit'] - $plan['refund']['paid']), 'due_after' => Money::format($plan['due_after'])]);
+            'refund_entitlement' => Money::format($plan['refund_entitlement']), 'rounding' => Money::format($plan['rounding']['amount']),
+            'credit_remaining' => Money::format($plan['credit'] - $plan['refund']['paid']), 'due_after' => Money::format($plan['due_after']),
+            'discount_recovered' => Money::format($plan['discount_recovered']),
+            'discount_impact' => Money::format((int) ($plan['discount_snapshot']['discount_impact_minor'] ?? 0)),
+            'discount_condition_lost' => (bool) ($plan['discount_snapshot']
+                && $plan['discount_snapshot']['eligible_before'] && ! $plan['discount_snapshot']['eligible_after'])]);
     }
 
     public function store(ReturnSaleRequest $request, SaleInvoice $invoice, ReturnSaleAction $return): JsonResponse

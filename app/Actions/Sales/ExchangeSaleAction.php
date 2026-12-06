@@ -97,14 +97,19 @@ class ExchangeSaleAction
         $payments = $this->accounts->payments($data['payments'] ?? [], $invoice->branch_id, $fullDue, true);
         $creditLeft = $returnPlan['credit'] - $creditUsed;
         $refund = $this->accounts->payments($data['refund_payments'] ?? [], $invoice->branch_id, $creditLeft);
-        $result = ['return_total' => Money::format($returnPlan['total']), 'old_debt_after_return' => Money::format($returnPlan['due_after']),
+        $result = ['return_total' => Money::format($returnPlan['total'] - $returnPlan['discount_recovered']), 'old_debt_after_return' => Money::format($returnPlan['due_after']),
             'new_sale_total' => Money::format($newPlan['attributes']['total_minor']), 'credit_applied' => Money::format($creditUsed),
             'full_due_before_payment' => Money::format($fullDue), 'received' => Money::format($payments['paid']), 'change' => Money::format($payments['change']),
             'remaining_due' => Money::format($fullDue - $payments['paid']), 'refunded' => Money::format($refund['paid']), 'remaining_credit' => Money::format($creditLeft - $refund['paid'])];
         if (SalesAccess::allows($actor, 'sales.view_cost')) {
-            $result['gross_profit_change'] = Money::format($newPlan['attributes']['total_minor'] - $newPlan['attributes']['cost_minor'] - $returnPlan['total'] + $returnPlan['cost']);
+            $result['gross_profit_change'] = Money::format($newPlan['attributes']['total_minor'] - $newPlan['attributes']['cost_minor']
+                - $returnPlan['total'] + $returnPlan['discount_recovered'] + $returnPlan['cost']);
         }
 
-        return $result + ['minimum_warning' => $newPlan['minimum_warning']];
+        return $result + ['minimum_warning' => $newPlan['minimum_warning'],
+            'discount_recovered' => Money::format($returnPlan['discount_recovered']),
+            'discount_impact' => Money::format((int) ($returnPlan['discount_snapshot']['discount_impact_minor'] ?? 0)),
+            'discount_condition_lost' => (bool) ($returnPlan['discount_snapshot']
+                && $returnPlan['discount_snapshot']['eligible_before'] && ! $returnPlan['discount_snapshot']['eligible_after'])];
     }
 }

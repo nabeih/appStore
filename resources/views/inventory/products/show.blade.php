@@ -36,8 +36,9 @@
             </figure>
         @empty<p>لا توجد ألوان أو صور مرتبطة بتركيبات متاحة للعرض.</p>@endforelse
         </div>
-        <p class="sale-muted">صورة واحدة لكل لون، مشتركة بين مقاساته. اضغط الصورة لعرض النسخة المحسّنة.</p>
+        <p class="sale-muted">تظهر هنا الصورة الرئيسية لكل لون. يمكنك إدارة الصور الإضافية وترتيبها في القسم التالي.</p>
     </section>
+    @if($canManage)@include('inventory.products.gallery-manager')@endif
     <section class="card"><h2>الألوان والمقاسات والأرصدة المسموحة</h2>
         <div class="product-show-variants">
         @forelse($product->variants as $variant)
@@ -65,4 +66,4 @@
 </div>
 @if($canManage)@include('inventory.setup.partials.product-details')@endif
 @endsection
-@push('scripts')<script src="{{ asset('assets/admin/js/pages/inventory/product-show.js') }}" defer></script>@endpush
+@push('scripts')<script src="{{ asset('assets/admin/js/pages/inventory/product-show.js') }}" defer></script><script src="{{ asset('assets/admin/js/pages/inventory/product-gallery.js') }}" defer></script>@endpush

@@ -71,6 +71,9 @@ class StoreContext
         } catch (ValidationException|HttpExceptionInterface) {
             return ['ready' => false, 'code' => 'sales_not_ready', 'message' => 'نجهّز خدمة الطلب والتوصيل. يمكنك تصفح المنتجات وحفظها في السلة، وسيُتاح إتمام الطلب لاحقًا.'];
         }
+        if (app(StoreOrderFinance::class)->accountIssues() !== []) {
+            return ['ready' => false, 'code' => 'accounts_not_ready', 'message' => 'نجهّز الحسابات اللازمة لطلبات الموقع. يمكنك متابعة التصفح وحفظ اختياراتك في السلة.'];
+        }
         if (! DeliveryZone::where('is_active', true)->exists()) {
             return ['ready' => false, 'code' => 'delivery_unavailable', 'message' => 'مناطق التوصيل قيد التجهيز. يمكنك متابعة التسوق والاحتفاظ بالسلة.'];
         }

@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class ManageAccessAction
 {
@@ -150,6 +151,43 @@ class ManageAccessAction
     {
         Gate::forUser($actor)->authorize('access.users.manage');
         $this->assertEmployeeTarget($actor, $employee);
+    }
+
+    /**
+     * Freeze or reactivate another owner without changing identity, role, or history.
+     *
+     * @param  array{active: bool|int|string, current_password: string, target_password?: string}  $data
+     */
+    public function setOwnerStatus(User $actor, User $target, array $data): void
+    {
+        DB::transaction(function () use ($actor, $target, $data): void {
+            $currentActor = $this->actor($actor, 'access.users.manage');
+            abort_unless(AccessPermissions::isOwner($currentActor), 403, 'هذا الإجراء متاح للمالك فقط.');
+            $currentTarget = User::with('role')->whereKey($target->id)->lockForUpdate()->firstOrFail();
+            abort_if($currentTarget->id === $currentActor->id, 403, 'لا يمكنك تغيير حالة حسابك من هذه الشاشة.');
+            abort_unless($currentTarget->role?->name === 'sales_owner', 403, 'هذا المسار مخصص لحسابات المالكين فقط.');
+            abort_unless(Hash::check((string) $data['current_password'], (string) $currentActor->password), 422, 'كلمة مرور المالك الحالي غير صحيحة.');
+            $active = filter_var($data['active'], FILTER_VALIDATE_BOOLEAN);
+            if (! $active) {
+                abort_unless(Hash::check((string) ($data['target_password'] ?? ''), (string) $currentTarget->password), 422, 'كلمة مرور المالك المستهدف غير صحيحة.');
+                abort_if(User::where('is_active', true)->where('id', '!=', $currentTarget->id)->whereHas('role', fn ($query) => $query->where('name', 'sales_owner')->where('is_active', true))->doesntExist(), 409, 'لا يمكن تجميد آخر مالك فعّال.');
+            }
+            if ((bool) $currentTarget->is_active === $active) {
+                return;
+            }
+            $before = (bool) $currentTarget->is_active;
+            $currentTarget->forceFill(['is_active' => $active])->save();
+            if (! $active) {
+                DB::table('sessions')->where('user_id', $currentTarget->id)->delete();
+                $tokenIds = PersonalAccessToken::where('tokenable_type', $currentTarget->getMorphClass())->where('tokenable_id', $currentTarget->id)->pluck('id');
+                PersonalAccessToken::whereIn('id', $tokenIds)->delete();
+                $deviceIds = DB::table('mobile_devices')->where('user_id', $currentTarget->id)->pluck('id');
+                DB::table('mobile_sync_sessions')->whereIn('device_id', $deviceIds)->delete();
+                DB::table('mobile_devices')->where('user_id', $currentTarget->id)->update(['personal_access_token_id' => null, 'revoked_at' => now()]);
+            }
+            $this->assertOwner();
+            OperationContext::audit($currentTarget, $currentActor, $active ? 'access.owner_activated' : 'access.owner_frozen', null, ['before_active' => $before, 'after_active' => $active, 'sessions_revoked' => ! $active]);
+        });
     }
 
     /** @return list<string> */

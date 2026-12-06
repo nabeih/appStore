@@ -51,6 +51,9 @@ class ManageStoreContent
                 if ($type === 'settings' && $current && (int) $current->branch_id !== (int) $data['branch_id']) {
                     abort_if(StoreOrder::exists(), 409, 'تغيير فرع متجر لديه طلبات يحتاج خطة انتقال مستقلة.');
                 }
+                if ($type === 'settings' && ($data['is_open'] ?? false)) {
+                    app(StoreOrderFinance::class)->provision();
+                }
                 if ($type === 'products' && $current) {
                     abort_unless((int) $current->product_id === (int) $data['product_id'], 409, 'رابط النشر مرتبط بهوية المنتج؛ لا تستبدل المنتج خلف الرابط.');
                 }

@@ -15,14 +15,21 @@ class SaveSaleRequest extends FormRequest
     public static function paymentRules(string $key = 'payments'): array
     {
         return [$key => ['sometimes', 'array', 'list', 'max:10'], "$key.*" => ['required', 'array:account_id,amount,confirmed,reference'],
-            "$key.*.account_id" => ['required', 'integer', 'min:1', 'distinct'], "$key.*.amount" => ['nullable', 'regex:/\A\d{1,12}(?:\.\d{1,2})?\z/'],
+            "$key.*.account_id" => ['required', 'integer', 'min:1', 'distinct'], "$key.*.amount" => ['nullable', 'regex:/\A[0-9٠-٩۰-۹]{1,12}(?:[\.٫][0-9٠-٩۰-۹]{1,2})?\z/u'],
             "$key.*.confirmed" => ['sometimes', 'boolean'], "$key.*.reference" => ['nullable', 'string', 'max:150']];
     }
 
-    public static function discountRules(string $key = 'discount'): array
+    public static function discountRules(string $key = 'discount', bool $conditional = false): array
     {
-        return [$key => ['sometimes', 'array:type,value'], "$key.type" => ['required_with:'.$key, Rule::in(['amount', 'percent'])],
+        $keys = $conditional ? 'array:type,value,minimum_purchase' : 'array:type,value';
+        $rules = [$key => ['sometimes', $keys], "$key.type" => ['required_with:'.$key, Rule::in(['amount', 'percent'])],
             "$key.value" => ['required_with:'.$key, 'regex:/\A\d{1,12}(?:\.\d{1,2})?\z/']];
+
+        if ($conditional) {
+            $rules["$key.minimum_purchase"] = ['nullable', 'regex:/\A\d{1,12}(?:\.\d{1,2})?\z/'];
+        }
+
+        return $rules;
     }
 
     public function rules(): array
@@ -42,7 +49,7 @@ class SaveSaleRequest extends FormRequest
             'rows.*.product_variant_id' => ['required', 'integer', 'min:1', 'distinct'],
             'rows.*.quantity' => ['required', 'integer', 'min:1', 'max:1000000'],
             'rows.*.unit_price' => ['nullable', 'regex:/\A\d{1,7}(?:\.\d{1,2})?\z/'], 'rows.*.price_reason' => ['nullable', 'string', 'max:500']]
-            + self::paymentRules() + self::discountRules() + self::discountRules('rows.*.discount');
+            + self::paymentRules() + self::discountRules('discount', true) + self::discountRules('rows.*.discount');
     }
 
     public function messages(): array

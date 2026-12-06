@@ -90,7 +90,10 @@ class PostOpeningStockAction
                     'total_quantity' => $plan['total_quantity'], 'total_cost' => $plan['total_cost'],
                 ]);
                 if (isset($data['progressive_opening'])) {
-                    OperationContext::audit($entry, User::findOrFail($actorId), 'operation.opening_snapshot_recorded', $data['progressive_opening']['evidence'], ['declaration' => $data['progressive_opening']]);
+                    $declaration = $data['progressive_opening'];
+                    $declaration['physical_counts'] = array_filter(array_map(fn (array $row): ?int => isset($row['physical_count']) ? (int) $row['physical_count'] : null, $data['rows']), fn (?int $count): bool => $count !== null);
+                    $action = ($declaration['kind'] ?? 'snapshot') === 'late_unrecorded' ? 'operation.late_opening_recorded' : 'operation.opening_snapshot_recorded';
+                    OperationContext::audit($entry, User::findOrFail($actorId), $action, $declaration['evidence'], ['declaration' => $declaration]);
                 }
                 foreach ($plan['rows'] as $row) {
                     $product = $groups[$row['group_key']]['product'];
@@ -109,7 +112,7 @@ class PostOpeningStockAction
                     if ($row['image']) {
                         $paths = app(ProcessProductImageAction::class)->upload($row['image']);
                         array_push($savedFiles, ...array_values($paths));
-                        ProductImage::create(['product_id' => $product->id, 'color_id' => $row['color']->id] + $paths);
+                        ProductImage::create(['product_id' => $product->id, 'color_id' => $row['color']->id, 'is_primary' => true] + $paths);
                     }
                 }
 
@@ -132,6 +135,7 @@ class PostOpeningStockAction
                 'qty' => (int) $row['qty'], 'cost' => DecimalAmount::format(DecimalAmount::minorUnits((string) $row['cost'])),
                 'price' => DecimalAmount::format(DecimalAmount::minorUnits((string) $row['price'])),
                 'image' => empty($row['image']) ? null : hash_file('sha256', $row['image']->getRealPath())]
+                + (isset($row['physical_count']) ? ['physical_count' => (int) $row['physical_count']] : [])
                 + (filled($row['minimum_selling_price'] ?? null) ? ['minimum_selling_price' => DecimalAmount::format(DecimalAmount::minorUnits((string) $row['minimum_selling_price']))] : []);
         }, $data['rows']);
 

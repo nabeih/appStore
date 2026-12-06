@@ -9,12 +9,18 @@ use Illuminate\Validation\ValidationException;
 
 class Money
 {
+    public static function normalize(string|int|float $value): string
+    {
+        return strtr(trim((string) $value), ['٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4', '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9', '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4', '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9', '٫' => '.']);
+    }
+
     public static function minor(string|int|float $value): int
     {
-        if (! preg_match('/\A\d{1,12}(?:\.\d{1,2})?\z/', (string) $value)) {
+        $value = self::normalize($value);
+        if (! preg_match('/\A\d{1,12}(?:\.\d{1,2})?\z/', $value)) {
             throw ValidationException::withMessages(['amount' => 'أدخل مبلغًا صالحًا بمنزلتين عشريتين كحد أقصى.']);
         }
-        [$whole, $fraction] = array_pad(explode('.', (string) $value, 2), 2, '');
+        [$whole, $fraction] = array_pad(explode('.', $value, 2), 2, '');
 
         return (int) $whole * 100 + (int) str_pad($fraction, 2, '0');
     }

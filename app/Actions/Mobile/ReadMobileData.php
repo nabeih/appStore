@@ -96,7 +96,7 @@ class ReadMobileData
             'branches' => Branch::whereKey($branch),
             'products' => $this->products($actor, $branch)->with('variants'),
             'variants' => $this->variants($actor, $branch),
-            'images' => ProductImage::whereIn('product_id', $this->products($actor, $branch)->select('products.id'))
+            'images' => ProductImage::where('is_primary', true)->whereIn('product_id', $this->products($actor, $branch)->select('products.id'))
                 ->whereExists(fn ($query) => $query->selectRaw('1')->fromSub($this->variants($actor, $branch)->select('product_id', 'color_id'), 'visible_variant')
                     ->whereColumn('visible_variant.product_id', 'product_images.product_id')->whereColumn('visible_variant.color_id', 'product_images.color_id')),
             'swatches' => ProductColorSwatch::whereIn('product_id', $this->products($actor, $branch)->select('products.id'))
@@ -157,6 +157,9 @@ class ReadMobileData
             }];
         }
         $data = $record->only($fields);
+        if ($entity === 'sales') {
+            $data['returned_minor'] = $record->net_returned_minor;
+        }
         if ($entity === 'stocks') {
             $data['reserved_quantity'] = (int) ($record->reserved_quantity ?? 0);
             $data['available_quantity'] = max(0, (int) $record->quantity - $data['reserved_quantity']);

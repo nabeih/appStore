@@ -30,21 +30,36 @@ Thumbs.db
 /appStore.zip
 
 # Keep test sources; ignore generated execution artifacts only.
+# Test coverage
 /coverage/
 /build/coverage/
+/phpunit-coverage/
+/coverage*.xml
+/coverage.txt
+/clover.xml
+/cobertura.xml
+/.nyc_output/
+
+# Test results and browser reports
 /test-results/
 /test-reports/
 /playwright-report/
-/phpunit-coverage/
 /junit*.xml
-/coverage*.xml
 /test-results*.xml
-/clover.xml
-/cobertura.xml
-/coverage.txt
-/.nyc_output/
+/.phpunit.cache/
+/.phpunit.result.cache
+
+# Generated logs and reports
 /build/logs/
 /storage/app/reports/
+
+# Temporary files
 /tmp/
+
+# Environment files and secrets
+/.env
 /.env.*
 !/.env.example
+
+# Local PHPUnit configuration
+/phpunit.xml.local

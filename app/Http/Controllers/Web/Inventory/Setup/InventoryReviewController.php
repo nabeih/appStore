@@ -7,6 +7,8 @@ use App\Actions\Inventory\ReadinessWorkbook;
 use App\Actions\Inventory\ReviewInventoryAction;
 use App\Actions\Inventory\SetupReadinessReport;
 use App\Actions\Search\ModuleSearch;
+use App\Actions\Store\ReconcileStoreReservations;
+use App\Actions\Store\StoreContext;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Inventory\Setup\InventoryReviewRequest;
 use App\Http\Requests\Search\SearchRequest;
@@ -72,6 +74,14 @@ class InventoryReviewController extends Controller
         $entries = $search->inventory($review->query(), $filters, $request->user())->orderBy('inventories.id')->paginate(30)->withQueryString();
 
         app(InventoryReadinessReport::class)->annotate($entries->getCollection());
+        if ($request->user()->can('store.orders.view')) {
+            foreach ($entries->getCollection()->groupBy('branch_id') as $branchId => $stocks) {
+                $expected = app(StoreContext::class)->reserved((int) $branchId, $stocks->pluck('product_variant_id')->all());
+                foreach ($stocks as $stock) {
+                    $stock->setAttribute('reservation_expected', $expected[$stock->product_variant_id] ?? 0);
+                }
+            }
+        }
         $entries->getCollection()->each(function (Inventory $stock): void {
             if ($stock->value_minor !== null) {
                 return;
@@ -86,7 +96,11 @@ class InventoryReviewController extends Controller
         $setupReports = $branches->when(! empty($filters['branch_id']), fn ($items) => $items->where('id', (int) $filters['branch_id']))
             ->mapWithKeys(fn (Branch $branch): array => [$branch->id => app(SetupReadinessReport::class)->build($branch)]);
 
-        return view('inventory.setup.review', compact('entries', 'branches', 'filters', 'setupReports'));
+        $storeReservationIssues = $request->user()->can('store.orders.view') && app(StoreContext::class)->installed()
+            ? app(ReconcileStoreReservations::class)->issues($request->user(), ! empty($filters['branch_id']) ? (int) $filters['branch_id'] : null)
+            : collect();
+
+        return view('inventory.setup.review', compact('entries', 'branches', 'filters', 'setupReports', 'storeReservationIssues'));
     }
 
     public function baseline(InventoryReviewRequest $request, Inventory $inventory, ReviewInventoryAction $review): JsonResponse

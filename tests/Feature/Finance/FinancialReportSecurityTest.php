@@ -64,14 +64,18 @@ class FinancialReportSecurityTest extends SalesTestCase
         foreach (self::PRIVATE_KEYS as $key) {
             $this->assertArrayNotHasKey($key, $html->viewData('period'));
         }
-        foreach ([$this->reportUrl(['include_cost' => 1]), $this->reportUrl(['export' => 1])] as $url) {
+        foreach ([$this->reportUrl(['include_cost' => 1]), $this->reportUrl(['export' => 1, 'format' => 'json'])] as $url) {
             $response = $this->getJson($url)->assertOk();
             foreach (self::PRIVATE_KEYS as $key) {
                 $response->assertJsonMissingPath('period.'.$key);
             }
             $response->assertJsonPath('period.net_sales_minor', 17500);
         }
-        $this->get($this->reportUrl(['export' => 1]))->assertHeader('Content-Disposition', 'attachment; filename="operating-period-report.json"');
+        if (class_exists(\ZipArchive::class)) {
+            $this->get($this->reportUrl(['export' => 1]), ['Accept' => 'text/html'])->assertDownload('operating-period-report.xlsx');
+        } else {
+            $this->get($this->reportUrl(['export' => 1]), ['Accept' => 'text/html'])->assertStatus(503);
+        }
     }
 
     public function test_authorized_owner_sees_exact_profit_and_percentages_without_any_ledger_mutation(): void
@@ -83,7 +87,7 @@ class FinancialReportSecurityTest extends SalesTestCase
             ->assertJsonPath('period.result_minor', 3800)->assertJsonPath('period.gross_margin_percent', '42.86')
             ->assertJsonPath('period.operating_margin_percent', '21.71');
         $this->get($this->reportUrl())->assertOk()->assertSee('نتيجة الفترة التشغيلية')->assertSee('42.86%')->assertSee('21.71%')->assertSee('ليست صافي الربح المحاسبي الشامل');
-        $this->getJson($this->reportUrl(['export' => 1]))->assertJsonPath('period', $response->json('period'));
+        $this->getJson($this->reportUrl(['export' => 1, 'format' => 'json']))->assertJsonPath('period', $response->json('period'));
         $this->assertSame($before, DB::table('journal_lines')->orderBy('id')->get()->toJson());
     }
 

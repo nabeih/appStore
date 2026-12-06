@@ -8,6 +8,14 @@ use App\Http\Controllers\Api\Inventory\InventoryController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
+Route::get('/v1', function () {
+    return response()->json([
+        'name' => 'AppStore Mobile API',
+        'version' => 'v1',
+        'status' => 'online',
+    ]);
+})->name('mobile.info');
+
 require __DIR__.'/mobile.php';
 
 Route::middleware(['web', 'auth:web', 'auth.session', 'active.user', 'first.branch'])->group(function () {

@@ -4,13 +4,25 @@
 @section('content')
 <div class="sale-page"><header class="sale-header"><h1>مراجعة جاهزية المخزون</h1><div class="sale-actions"><a class="btn btn-outline" href="{{ route('inventory.review.export',request()->query()) }}">تنزيل التقرير Excel</a><a class="btn btn-outline" href="{{ route('inventory.index') }}">المخزون</a></div></header>
 <p class="sale-notice">التقرير للقراءة والمراجعة. غياب القيمة لا يعني تكلفة صفرًا. لا نستنتج تكلفة افتتاحية من سعر بيع أو سعر شراء حالي، ولا نعدّل الكمية أو القيود تلقائيًا.</p>
+@error('reservations')<p class="sale-notice" role="alert">{{ $message }}</p>@enderror
+@if($storeReservationIssues->isNotEmpty())
+<section class="sale-panel" aria-label="محجوزات طلبات الموقع التي تحتاج مراجعة"><h2>محجوزات طلبات الموقع التي تحتاج مراجعة</h2>
+<p>الطلبات المؤكدة والقيد التوصيل تبقى محجوزة. يعرض الجدول أدناه الحالات غير المتوقعة فقط، ولا يحرر أي حجز دون إجراء صريح.</p>
+<div class="table-responsive"><table class="sale-table"><thead><tr><th>الطلب</th><th>الحالة</th><th>سبب المراجعة</th><th>الإجراء</th></tr></thead><tbody>
+@foreach($storeReservationIssues as $issue)<tr><td>WEB-{{ $issue['order']->id }}</td><td>{{ $issue['order']->status_label }}</td><td>{{ $issue['reason'] }}</td><td>
+@if($issue['state']==='releasable' && auth()->user()->can('store.orders.manage'))
+<form method="POST" action="{{ route('store.orders.reconcile-reservations',$issue['order']) }}">@csrf<label>سبب التصحيح<input name="reason" required minlength="3" maxlength="500"></label><button class="btn btn-outline" type="submit">تحرير الحجز المثبت</button></form>
+@else<span>مراجعة يدوية مطلوبة</span>@endif
+<a href="{{ route('store.orders.show',$issue['order']) }}">تفاصيل الطلب</a></td></tr>@endforeach
+</tbody></table></div></section>
+@endif
 <section class="sale-panel" data-search-region="readiness">
 @include('search.partials.filters',['searchKind'=>'readiness','placeholder'=>'اسم المنتج أو كوده أو SKU'])
 <table class="sale-table sale-mobile-table"><thead><tr><th>الصنف / الفرع</th><th>الكمية والحركات</th><th>القيمة والأدلة</th><th>الجاهزية / المراجعة</th></tr></thead><tbody>
 @foreach($entries as $stock)
 @php($review = $stock->readiness)
 <tr><td>{{ $stock->productVariant->product?->name }}<small>{{ $stock->productVariant->sku }} — {{ $stock->productVariant->color?->name }} / {{ $stock->productVariant->size?->name }} — {{ $stock->branch->name }}</small></td>
-<td data-label="الكمية والحركات">الحالية {{ $stock->quantity }} / الحركات {{ $review['history_quantity'] }}<small>الفرق: {{ $review['difference'] }}</small></td>
+<td data-label="الكمية والحركات">الحالية {{ $stock->quantity }} / الحركات {{ $review['history_quantity'] }}<small>الفرق: {{ $review['difference'] }}</small>@if($stock->getAttribute('reservation_expected')!==null)<small>المحجوز في الرصيد: {{ $stock->reserved_quantity }} / حسب الطلبات: {{ $stock->getAttribute('reservation_expected') }}</small>@if((int)$stock->reserved_quantity!==(int)$stock->getAttribute('reservation_expected'))<small>اختلاف الحجز يحتاج مراجعة يدوية؛ لا يُصحّح الرصيد تلقائيًا.</small>@endif @endif</td>
 <td data-label="القيمة والأدلة">المسجلة: {{ $stock->value_minor === null ? 'غير معتمدة' : \App\Support\Sales\Money::format((int)$stock->value_minor).' ₪' }}
 <small>إعادة البناء: {{ $review['reconstructed_value_minor'] === null ? 'الدليل غير مكتمل أو مختلف' : \App\Support\Sales\Money::format($review['reconstructed_value_minor']).' ₪' }}</small>
 <details><summary>المستندات المصدرية ({{ count($review['sources']) }})</summary>@forelse($review['sources'] as $source)<p class="sale-muted">حركة #{{ $source['movement_id'] }} — {{ $source['kind'] }} — كمية {{ $source['quantity'] }} @if($source['url'])<a href="{{ $source['url'] }}">{{ $source['number'] }}</a>@else مصدر {{ class_basename($source['source_type']) }} #{{ $source['source_id'] }}@endif<br>الترحيل المالي: {{ $source['financial_posted'] ? 'قيد مسجل؛ يلزم تطابق الإجمالي' : 'غير مثبت في الدفتر' }} — {{ $source['document_date'] ?? 'تاريخ غير موثق' }}@foreach($source['issues'] as $issue)<br>{{ $issue }}@endforeach</p>@empty<p>لا توجد حركات مصدرية؛ يلزم دليل المالك.</p>@endforelse</details></td>

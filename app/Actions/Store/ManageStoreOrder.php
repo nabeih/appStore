@@ -14,9 +14,46 @@ use App\Models\StoreOrderPayment;
 use App\Models\User;
 use App\Support\Sales\Money;
 use App\Support\Sales\OperationContext;
+use Ramsey\Uuid\Uuid;
 
 class ManageStoreOrder
 {
+    public function complete(StoreOrder $order, array $data, User $actor): StoreOrder
+    {
+        return OperationContext::run(function () use ($order, $data, $actor): StoreOrder {
+            $collected = Money::minor($data['amount']);
+            $remitted = Money::minor($data['remitted_amount'] ?? '0');
+            $courier = ($data['received_by'] ?? null) === 'courier';
+            abort_unless($remitted <= $collected && ($courier || $remitted === 0), 422, 'المبلغ المورّد يجب ألا يتجاوز ما قبضه المندوب فعلًا.');
+            abort_unless(! ($data['provider_offset'] ?? false) || ($courier && $collected > 0), 422, 'خصم أجرة المندوب يتطلب قبضًا فعليًا موثقًا لديه.');
+            $current = $this->transition($order, $data + ['action' => 'deliver'], $actor);
+            $paymentUuid = fn (string $kind): string => Uuid::uuid5(Uuid::NAMESPACE_URL, $data['operation_uuid'].':'.$kind)->toString();
+            if ($collected > 0) {
+                abort_unless(filled($data['received_by'] ?? null) && filled($data['method'] ?? null), 422, 'حدد الجهة التي قبضت المبلغ وطريقة الدفع.');
+                $this->payment($current, ['operation_uuid' => $paymentUuid('collect'), 'kind' => 'collect',
+                    'received_by' => $data['received_by'], 'method' => $data['method'], 'amount' => $data['amount'],
+                    'account_id' => $data['account_id'] ?? null, 'reference' => $data['reference'] ?? null,
+                    'confirmed' => $data['confirmed'] ?? false, 'reason' => $data['reason']], $actor);
+            }
+            if ($data['provider_offset'] ?? false) {
+                $fee = (int) $current->courier_due_minor;
+                abort_unless($fee > 0 && $fee <= $collected - $remitted, 422, 'أجرة المندوب أكبر من النقد المتبقي بعهدته بعد التوريد.');
+                $this->payment($current, ['operation_uuid' => $paymentUuid('provider_offset'), 'kind' => 'provider_offset',
+                    'received_by' => 'courier', 'method' => 'offset', 'amount' => Money::format($fee),
+                    'confirmed' => true, 'reason' => $data['reason']], $actor);
+            }
+            if ($remitted > 0) {
+                abort_unless(filled($data['remit_account_id'] ?? null) && filled($data['remit_method'] ?? null), 422, 'حدد حساب المحل الذي وصل إليه المبلغ المورّد وطريقة الاستلام.');
+                $this->payment($current, ['operation_uuid' => $paymentUuid('remit'), 'kind' => 'remit',
+                    'received_by' => 'store', 'method' => $data['remit_method'], 'amount' => $data['remitted_amount'],
+                    'account_id' => $data['remit_account_id'], 'confirmed' => $data['confirmed'] ?? false,
+                    'reference' => $data['reference'] ?? null, 'reason' => $data['reason']], $actor);
+            }
+
+            return $current->fresh();
+        });
+    }
+
     public function transition(StoreOrder $order, array $data, User $actor): StoreOrder
     {
         return OperationContext::run(function () use ($order, $data, $actor): StoreOrder {
@@ -51,11 +88,13 @@ class ManageStoreOrder
                 $current->update(['status' => 'confirmed', 'confirmed_at' => now(), 'customer_id' => $customer->id, 'delivery_snapshot' => $quote['delivery_snapshot']]);
             } elseif ($action === 'dispatch') {
                 abort_unless($from === 'confirmed' && filled($data['courier_name'] ?? null), 422, 'أكد الطلب وحدد مزوّد التوصيل أولًا.');
+                app(StoreOrderFinance::class)->assertAccountsReady();
                 abort_unless(isset($current->delivery_snapshot['courier_delivery_minor'], $current->delivery_snapshot['courier_refusal_minor']), 422, 'حدد أجرة المزوّد عند التسليم والرفض قبل إخراج البضاعة.');
                 $current->reservations()->whereNull('released_at')->update(['state' => 'in_transit']);
                 $current->update(['status' => 'dispatched', 'courier_name' => $data['courier_name'], 'dispatched_at' => now()]);
             } elseif ($action === 'deliver') {
                 abort_unless($from === 'dispatched', 409);
+                app(StoreOrderFinance::class)->assertAccountsReady();
                 $current->reservations()->whereNull('released_at')->update(['released_at' => now(), 'state' => 'sold']);
                 $current->load('items');
                 $sale = app(SaveSaleAction::class)->execute(['client_uuid' => $current->sale_uuid, 'branch_id' => $current->branch_id,
@@ -69,6 +108,7 @@ class ManageStoreOrder
                 $current->update(['status' => 'delivered', 'delivered_at' => now(), 'sale_invoice_id' => $sale->id]);
             } elseif ($action === 'refuse') {
                 abort_unless($from === 'dispatched', 409);
+                app(StoreOrderFinance::class)->assertAccountsReady();
                 app(StoreOrderFinance::class)->recognize($current, true, $actor);
                 $current->update(['status' => 'refused']);
             } elseif ($action === 'cancel') {

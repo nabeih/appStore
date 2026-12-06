@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Web\Access;
 use App\Actions\Access\ManageAccessAction;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Access\AssignUserRoleRequest;
+use App\Http\Requests\Access\ChangeOwnerStatusRequest;
 use App\Http\Requests\Access\ResetEmployeePasswordRequest;
 use App\Http\Requests\Access\SaveEmployeeRequest;
 use App\Http\Requests\Access\SaveRoleRequest;
@@ -113,5 +114,12 @@ class AccessController extends Controller
         $access->assign($request->user(), $user, $request->validated());
 
         return to_route('access.users.index')->with('status', 'تم تحديث وصول الموظف. تسري التغييرات في الطلب التالي.');
+    }
+
+    public function ownerStatus(ChangeOwnerStatusRequest $request, User $user, ManageAccessAction $access): RedirectResponse
+    {
+        $access->setOwnerStatus($request->user(), $user, $request->validated());
+
+        return to_route('access.users.index')->with('status', 'تم تحديث حالة حساب المالك.');
     }
 }

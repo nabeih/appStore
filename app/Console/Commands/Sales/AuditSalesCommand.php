@@ -54,6 +54,7 @@ class AuditSalesCommand extends Command
         SaleInvoice::whereNotNull('posted_at')->withSum('items as line_net', 'net_minor')->withSum('items as line_cost', 'cost_minor')
             ->withSum(['allocations as allocated_paid' => fn ($query) => $query->whereHas('receipt', fn ($receipt) => $receipt->where('status', 'approved'))], 'amount_minor')
             ->withSum(['returns as active_returned' => fn ($query) => $query->where('status', 'approved')], 'total_minor')
+            ->withSum(['returns as active_discount_recovered' => fn ($query) => $query->where('status', 'approved')], 'discount_recovered_minor')
             ->withSum(['returns as active_released' => fn ($query) => $query->where('status', 'approved')], 'credit_minor')
             ->orderBy('id')->chunk(200, function ($invoices) use (&$badInvoices): void {
                 $balances = JournalLine::whereIn('sale_invoice_id', $invoices->pluck('id'))
@@ -65,6 +66,7 @@ class AuditSalesCommand extends Command
                         || $invoice->cost_minor === null || (int) $balances->get($invoice->id, 0) !== $invoice->due_minor
                         || (int) $invoice->allocated_paid !== (int) $invoice->paid_minor
                         || (int) $invoice->active_returned !== (int) $invoice->returned_minor
+                        || (int) $invoice->active_discount_recovered !== (int) $invoice->discount_recovered_minor
                         || (int) $invoice->active_released !== (int) $invoice->released_minor) {
                         $badInvoices[] = $invoice->id;
                     }

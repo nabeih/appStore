@@ -15,10 +15,10 @@
                         <option value="">لا يوجد فرع فعال</option>
                     @endforelse
                 </select></label>
-                <label>تاريخ الرصيد <input data-validation-field="opening_date" id="openingStockDate" type="date" value="{{ now()->toDateString() }}" max="{{ now()->toDateString() }}"></label>
+                <label>تاريخ الرصيد <input data-validation-field="opening_date" id="openingStockDate" type="date" value="{{ \App\Support\Sales\OperationContext::today() }}" max="{{ \App\Support\Sales\OperationContext::today() }}"></label>
                 <details class="os-grow os-inline-notes"><summary>ملاحظات (اختياري)</summary><input data-validation-field="notes" id="openingStockNotes" aria-label="ملاحظات المستند" maxlength="2000" placeholder="مثال: جرد البضاعة عند بدء العمل"></details>
             </div>
-            <details class="os-notice"><summary>عن الإدخال الافتتاحي</summary><p>كل صنف يُدخل مرة واحدة لكل فرع. المستند المعتمد محفوظ للمراجعة ولا يُعدّل من هذه الشاشة.</p></details>
+            <details class="os-notice"><summary>عن الإدخال الافتتاحي</summary><p>أدخل البضاعة القديمة المملوكة للمحل فقط. أثناء التشغيل التدريجي يمكن إضافة كمية قديمة لم تُسجل بعد، مع جرد فعلي موثق. المستند المعتمد محفوظ للمراجعة.</p></details>
             @include('inventory.opening-stock.partials.progressive-declaration',['declarationId'=>'osProgressiveDeclaration'])
             <section class="os-section" aria-labelledby="osMatrixTitle">
                 <h3 id="osMatrixTitle">1. إضافة الأصناف</h3>
@@ -59,7 +59,7 @@
             <h3 class="os-lines-title">2. الأصناف المدخلة</h3>
             <div class="os-table-wrap">
                 <table class="quick-stock-table os-entry-table" role="table" aria-label="أصناف البضاعة الافتتاحية">
-                    <thead><tr><th>#</th><th>الكود</th><th>اسم المنتج</th><th>التصنيف</th><th>اللون</th><th>المقاس</th><th>الكمية</th><th>تكلفة الوحدة ₪</th><th>سعر البيع ₪</th>@if(\App\Support\Access\AccessPermissions::canManageMinimumPrices(auth()->user()))<th>الحد الأدنى ₪</th>@endif<th>حذف</th></tr></thead>
+                    <thead><tr><th>#</th><th>الكود</th><th>اسم المنتج</th><th>التصنيف</th><th>اللون</th><th>المقاس</th><th>الكمية القديمة غير المسجلة</th><th>تكلفة الوحدة ₪</th><th>سعر البيع ₪</th>@if(\App\Support\Access\AccessPermissions::canManageMinimumPrices(auth()->user()))<th>الحد الأدنى ₪</th>@endif<th data-physical-column hidden>العدد الموجود فعليًا إذا سبق تسجيل الصنف</th><th>حذف</th></tr></thead>
                     <tbody id="quickOpeningStockTableBody"></tbody>
                 </table>
             </div>
