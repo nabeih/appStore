@@ -1,0 +1,27 @@
+; Replace INSTANCE, APP_USER, APP_ROOT and PHP_BIN before installation.
+; Use either Supervisor or systemd for one instance, never both.
+[program:appstore-INSTANCE-visual-runtime]
+command=PHP_BIN artisan app:visual-runtime --threads=1 --no-interaction
+directory=APP_ROOT
+user=APP_USER
+numprocs=1
+autostart=true
+autorestart=true
+startsecs=5
+stopasgroup=true
+killasgroup=true
+stdout_logfile=APP_ROOT/storage/logs/visual-runtime.log
+redirect_stderr=true
+
+[program:appstore-INSTANCE-visual-queue]
+command=PHP_BIN artisan queue:work ai_database --queue=ai-indexing --sleep=2 --tries=3 --timeout=60 --max-time=3600 --no-interaction
+directory=APP_ROOT
+user=APP_USER
+numprocs=1
+autostart=true
+autorestart=true
+startsecs=5
+stopasgroup=true
+killasgroup=true
+stdout_logfile=APP_ROOT/storage/logs/visual-queue.log
+redirect_stderr=true

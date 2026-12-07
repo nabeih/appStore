@@ -25,8 +25,8 @@ async function main() {
                 for await(const chunk of request){size+=chunk.length;if(size>4*1024*1024+4096)throw new Error('Unexpected upload size');chunks.push(chunk);}
                 const body=Buffer.concat(chunks);
                 assert.match(request.headers['content-type'],/^multipart\/form-data/);
-                assert.equal(body.includes(Buffer.from('filename="visual-search.jpg"')),true);
-                assert.equal(body.includes(Buffer.from('Content-Type: image/jpeg')),true);
+                assert.equal(body.includes(Buffer.from('filename="visual-search.png"')),true);
+                assert.equal(body.includes(Buffer.from('Content-Type: image/png')),true);
                 response.setHeader('Content-Type','application/json');
                 if(visualMode==='busy'){response.writeHead(503);response.end(JSON.stringify({message:'Busy'}));return;}
                 const send=()=>response.end(JSON.stringify(visual).replaceAll('http://localhost:8000',origin));

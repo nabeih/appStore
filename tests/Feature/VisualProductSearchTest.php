@@ -64,7 +64,8 @@ class VisualProductSearchTest extends SalesTestCase
         $allowed = array_column($images, 'image_id');
         array_unshift($images, ['image_id' => $foreignImage->id, 'score' => 1.0]);
         $images[] = $images[1];
-        config(['product_search.visual_enabled' => true]);
+        config(['product_search.visual_enabled' => true, 'product_search.minimum_similarity' => 0.2,
+            'product_search.maximum_similarity_gap' => 0.8]);
         $this->app->instance(ImageEmbeddingProvider::class, new class implements ImageEmbeddingProvider
         {
             public function available(): bool

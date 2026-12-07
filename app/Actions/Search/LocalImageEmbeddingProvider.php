@@ -7,6 +7,7 @@ use App\Support\Search\EmbeddingExecutionContext;
 use App\Support\Search\EmbeddingVector;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Throwable;
 
@@ -56,6 +57,7 @@ class LocalImageEmbeddingProvider implements ImageEmbeddingProvider
             throw new RuntimeException('Visual runtime is not configured.');
         }
         $temporary = null;
+        $failureReason = 'connection_or_image';
         try {
             $path = realpath($temporaryImage);
             if (! $path || ! is_file($path) || filesize($path) > 12 * 1024 * 1024) {
@@ -76,11 +78,15 @@ class LocalImageEmbeddingProvider implements ImageEmbeddingProvider
                 ->connectTimeout(1)->timeout($this->context->purpose === 'index' ? 55 : 12)
                 ->post($this->endpoint().'/embed', ['path' => $path, 'purpose' => $this->context->purpose, 'version' => $this->version()]);
             if (! $response->successful() || $response->json('version') !== $this->version() || ! is_array($response->json('embedding'))) {
+                $failureReason = $response->successful() ? 'incompatible_output' : 'http_'.$response->status();
                 throw new RuntimeException('Visual runtime is unavailable, busy, or returned incompatible output.');
             }
 
+            $failureReason = 'invalid_embedding';
+
             return EmbeddingVector::normalize($response->json('embedding'));
         } catch (Throwable $error) {
+            Log::warning('visual_runtime_embed_failed', ['purpose' => $this->context->purpose, 'reason' => $failureReason]);
             throw new RuntimeException('تعذر تحليل الصورة محليًا؛ الخدمة مشغولة أو غير متاحة. أعد المحاولة بعد قليل.', previous: $error);
         } finally {
             if ($temporary && is_file($temporary)) {

@@ -147,7 +147,18 @@
         let bitmap;
         try {
             bitmap = await createImageBitmap(image);
-            await prepare(bitmap, bitmap.width, bitmap.height, current);
+            if (bitmap.width * bitmap.height > 16_000_000) throw new Error('الصورة كبيرة جدًا. الحد 16 مليون بكسل.');
+            if (image.size <= 4 * 1024 * 1024 && Math.max(bitmap.width, bitmap.height) <= 4096) {
+                if (current !== epoch || !dialog.open) return;
+                selectedImage = image;
+                previewUrl = URL.createObjectURL(image);
+                preview.src = previewUrl;
+                preview.hidden = false;
+                submit.disabled = false;
+                status.textContent = 'راجع المعاينة، ثم أكّد البحث بالصورة.';
+            } else {
+                await prepare(bitmap, bitmap.width, bitmap.height, current);
+            }
         } catch (error) {
             if (current === epoch) status.textContent = error.message || 'تعذر قراءة الصورة.';
         } finally {
@@ -174,7 +185,7 @@
             thumbnail.width = 100;
             thumbnail.height = 100;
             thumbnail.style.objectFit = 'contain';
-            if (variants[0].image_url) thumbnail.src = variants[0].image_url;
+            if (product.image_url || variants[0].image_url) thumbnail.src = product.image_url || variants[0].image_url;
             const heading = element('strong', (index + 1) + '. ' + variants[0].name);
             const select = document.createElement('select');
             select.setAttribute('aria-label', 'اختر اللون والمقاس');
@@ -189,7 +200,7 @@
                 const variant = variants[Number(select.value)];
                 details.textContent = 'SKU: ' + variant.sku + (variant.setup_open ? ' — فترة الإعداد مفتوحة؛ اعتماد البيع ممنوع.' : '');
                 choose.disabled = !target || (target.id === 'cashier-search' && !variant.sale_url);
-                if (variant.image_url) thumbnail.src = variant.image_url;
+            if (variant.image_url || product.image_url) thumbnail.src = variant.image_url || product.image_url;
             }
             choose.addEventListener('click', () => {
                 const variant = variants[Number(select.value)];
@@ -210,7 +221,7 @@
             });
             select.addEventListener('change', update);
             update();
-            card.append(thumbnail, heading, element('p', 'ترتيب بالتشابه البصري؛ راجع المنتج واللون والمقاس.'), select, details, choose);
+            card.append(thumbnail, heading, element('p', 'الصورة واللون الأقرب أولًا؛ راجع المنتج والمقاس.'), select, details, choose);
             results.append(card);
         });
     }
@@ -222,7 +233,7 @@
         const controller = new AbortController();
         request = controller;
         const payload = new FormData();
-        payload.append('image', selectedImage, 'visual-search.jpg');
+        payload.append('image', selectedImage, selectedImage.type === 'image/png' ? 'visual-search.png' : selectedImage.type === 'image/webp' ? 'visual-search.webp' : 'visual-search.jpg');
         payload.append('branch_id', branch.value);
         results.replaceChildren();
         submit.disabled = true;
@@ -240,7 +251,7 @@
             showProducts(Array.isArray(body.data) ? body.data : []);
             inputPanel.hidden = !!body.data?.length;
             newPhoto.hidden = !body.data?.length;
-            status.textContent = body.data?.length ? 'هذه أقرب المنتجات المفهرسة. اختر اللون والمقاس المناسبين.' : 'لا توجد منتجات مفهرسة ضمن الفرع والصلاحيات الحالية.';
+            status.textContent = body.data?.length ? 'هذه أقرب الصور المناسبة. اختر اللون والمقاس المناسبين.' : 'لم نجد صورة مشابهة بما يكفي في هذا الفرع. جرّب صورة أوضح أو زاوية أخرى.';
         } catch (error) {
             if (current === epoch && dialog.open) status.textContent = error.name === 'AbortError' ? 'انتهت مهلة البحث. أعد المحاولة بعد قليل.' : error.message;
         } finally {

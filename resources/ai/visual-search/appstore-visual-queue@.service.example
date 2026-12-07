@@ -1,0 +1,18 @@
+[Unit]
+Description=AppStore visual indexing queue for %i
+After=network.target
+
+[Service]
+Type=simple
+User=appstore-%i
+WorkingDirectory=/srv/appstore/%i/current
+ExecStart=/usr/bin/php artisan queue:work ai_database --queue=ai-indexing --sleep=2 --tries=3 --timeout=60 --max-time=3600 --no-interaction
+Restart=always
+RestartSec=5
+TimeoutStopSec=70
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

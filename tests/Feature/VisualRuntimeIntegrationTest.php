@@ -6,12 +6,15 @@ use App\Actions\Search\IndexProductImageEmbeddingAction;
 use App\Actions\Search\LocalImageEmbeddingProvider;
 use App\Actions\Search\MySqlImageEmbeddingIndex;
 use App\Models\Color;
+use App\Models\Inventory;
 use App\Models\ProductImage;
 use App\Models\ProductImageEmbedding;
+use App\Models\ProductVariant;
 use App\Models\User;
 use App\Support\Sales\SalesAccess;
 use App\Support\Search\EmbeddingVector;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -41,7 +44,7 @@ class VisualRuntimeIntegrationTest extends SalesTestCase
         }
         $this->sources = collect(json_decode(file_get_contents($manifest), true, flags: JSON_THROW_ON_ERROR))
             ->unique('product_id')->filter(fn (array $source): bool => Storage::disk('public')->exists($source['image_path']))->values()->take(6)->all();
-        if (count($this->sources) < 6) {
+        if (count($this->sources) < 6 && $this->name() !== 'test_real_garment_images_match_a_transformed_query_with_the_actual_model') {
             $this->markTestSkipped('Six distinct real product photo sources are required.');
         }
         config(['product_search.visual_enabled' => true, 'product_search.indexing_enabled' => true]);
@@ -255,6 +258,7 @@ PYTHON;
 
     public function test_real_garment_images_match_a_transformed_query_with_the_actual_model(): void
     {
+        $this->withoutMiddleware(ThrottleRequests::class);
         $manifest = storage_path('app/reports/visual-search-clothing-fixtures.json');
         if (! is_file($manifest)) {
             $this->markTestSkipped('Prepare the optional licensed garment fixtures first.');
@@ -281,16 +285,95 @@ PYTHON;
         $viewer = User::factory()->create(['branch_id' => $this->branchId, 'role_id' => SalesAccess::provisionRole('inventory_viewer')->id]);
         $this->actingAs($viewer);
         $query = new UploadedFile($directory.'/'.$fixtures['query'], 'query.png', 'image/png', null, true);
+        $queryStarted = hrtime(true);
         $response = $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $query])
-            ->assertOk()->assertJsonCount(5, 'data')->assertJsonMissingPath('data.0.variants.0.average_cost')->assertJsonPath('data.0.variants.0.sale_url', null);
+            ->assertOk()->assertJsonMissingPath('data.0.variants.0.average_cost')->assertJsonPath('data.0.variants.0.sale_url', null);
+        $queryMs = (hrtime(true) - $queryStarted) / 1_000_000;
         $matches = $response->json('data');
         $ids = array_column($matches, 'product_id');
-        $this->assertCount(5, array_unique($ids));
-        $this->assertContains($targetProduct, $ids);
+        $this->assertCount(count($ids), array_unique($ids));
+        $this->assertSame($targetProduct, $ids[0] ?? null);
+        $targetImage = ProductImage::where('product_id', $targetProduct)->firstOrFail();
+        $original = new UploadedFile($directory.'/'.$targetImage->image_path, 'original.png', 'image/png', null, true);
+        $exactStarted = hrtime(true);
+        $exact = $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $original])->assertOk();
+        $exactMs = (hrtime(true) - $exactStarted) / 1_000_000;
+        $this->assertSame($targetImage->id, $exact->json('data.0.image_id'));
+        $this->assertSame($targetProduct, $exact->json('data.0.product_id'));
+        $this->assertCount(1, $exact->json('data'));
+        $source = imagecreatefrompng($directory.'/'.$targetImage->image_path);
+        $resized = imagescale($source, 56, 56);
+        $compressed = storage_path('framework/testing/visual-resized-'.uniqid().'.jpg');
+        $webp = storage_path('framework/testing/visual-converted-'.uniqid().'.webp');
+        $unrelated = storage_path('framework/testing/visual-unrelated-'.uniqid().'.png');
+        $colorFiles = [];
+        $convertedResults = [];
+        try {
+            imagejpeg($resized, $compressed, 70);
+            imagewebp($resized, $webp, 78);
+            foreach ([[$compressed, 'image/jpeg'], [$webp, 'image/webp']] as [$path, $mime]) {
+                $upload = new UploadedFile($path, basename($path), $mime, null, true);
+                $converted = $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $upload])->assertOk();
+                $this->assertSame($targetProduct, $converted->json('data.0.product_id'), $mime);
+                $convertedResults[$mime] = ['image_id' => $converted->json('data.0.image_id'), 'score' => $converted->json('data.0.score')];
+            }
+            $blank = imagecreatetruecolor(64, 64);
+            imagefill($blank, 0, 0, imagecolorallocate($blank, 255, 255, 255));
+            imagepng($blank, $unrelated);
+            imagedestroy($blank);
+            $unknown = new UploadedFile($unrelated, 'unrelated.png', 'image/png', null, true);
+            $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $unknown])
+                ->assertOk()->assertJsonCount(0, 'data');
+            $originalVariant = ProductVariant::where('product_id', $targetProduct)->firstOrFail();
+            foreach (['RED' => ['أحمر', true], 'BLU' => ['أزرق', false]] as $code => [$name, $isRed]) {
+                $color = Color::firstOrCreate(['name' => $name], ['code' => $code]);
+                $variant = ProductVariant::create(['product_id' => $targetProduct, 'color_id' => $color->id,
+                    'size_id' => $originalVariant->size_id, 'sku' => 'REAL-COLOR-'.$code,
+                    'selling_price' => '35.00', 'is_active' => true]);
+                Inventory::create(['branch_id' => $this->branchId, 'product_variant_id' => $variant->id,
+                    'quantity' => 2, 'average_cost' => '20.00', 'value_minor' => 4000]);
+                $colored = imagecreatetruecolor(28, 28);
+                for ($y = 0; $y < 28; $y++) {
+                    for ($x = 0; $x < 28; $x++) {
+                        $gray = imagecolorat($source, $x, $y) & 255;
+                        imagesetpixel($colored, $x, $y, imagecolorallocate($colored,
+                            $isRed ? 255 : $gray, $gray, $isRed ? $gray : 255));
+                    }
+                }
+                $colorPath = 'visual-color-'.uniqid().'-'.$code.'.png';
+                imagepng($colored, $directory.'/'.$colorPath);
+                imagedestroy($colored);
+                $colorFiles[] = $directory.'/'.$colorPath;
+                $image = ProductImage::create(['product_id' => $targetProduct, 'color_id' => $color->id, 'image_path' => $colorPath]);
+                if ($isRed) {
+                    $redImage = $image;
+                    $redWebp = storage_path('framework/testing/visual-red-'.uniqid().'.webp');
+                    $colorFiles[] = $redWebp;
+                    imagewebp(imagecreatefrompng($directory.'/'.$colorPath), $redWebp, 75);
+                }
+            }
+            $this->assertSame(0, Artisan::call('queue:work', ['connection' => 'ai_database', '--queue' => 'ai-indexing',
+                '--stop-when-empty' => true, '--max-jobs' => 2, '--sleep' => 0, '--tries' => 3, '--timeout' => 60, '--no-interaction' => true]));
+            $redQuery = new UploadedFile($redWebp, 'red.webp', 'image/webp', null, true);
+            $colorMatch = $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $redQuery])->assertOk();
+            $this->assertSame($redImage->id, $colorMatch->json('data.0.image_id'));
+            $redScore = $colorMatch->json('data.0.score');
+        } finally {
+            imagedestroy($source);
+            imagedestroy($resized);
+            @unlink($compressed);
+            @unlink($webp);
+            @unlink($unrelated);
+            foreach ($colorFiles as $colorFile) {
+                @unlink($colorFile);
+            }
+        }
         file_put_contents(storage_path('app/reports/visual-search-clothing-results.json'), json_encode([
             'real_model' => true, 'source' => $fixtures['source'], 'retailer_images' => true, 'original_resolution' => '28x28 grayscale',
             'catalogue_images' => 10, 'query_transform' => $fixtures['query_transform'],
             'expected_label' => $fixtures['query_source_label'], 'target_rank' => array_search($targetProduct, $ids, true) + 1,
+            'transformed_http_ms' => $queryMs, 'exact_http_ms' => $exactMs, 'exact_score' => $exact->json('data.0.score'),
+            'converted_results' => $convertedResults, 'red_color_score' => $redScore,
             'matches' => array_map(fn (array $match): array => ['label' => $labels[$match['product_id']]['label'],
                 'name' => $labels[$match['product_id']]['name'], 'score' => $match['score']], $matches),
             'phone_photographs_tested' => false, 'phone_recall_at_5' => null,

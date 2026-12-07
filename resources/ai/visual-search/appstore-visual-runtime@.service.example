@@ -1,0 +1,18 @@
+[Unit]
+Description=AppStore visual runtime for %i
+After=network.target
+
+[Service]
+Type=simple
+User=appstore-%i
+WorkingDirectory=/srv/appstore/%i/current
+ExecStart=/usr/bin/php artisan app:visual-runtime --threads=1 --no-interaction
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

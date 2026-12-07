@@ -299,7 +299,7 @@ class VisualEmbeddingIndexTest extends SalesTestCase
         EmbeddingVector::decode('corrupt', 512);
     }
 
-    public function test_index_ranks_unique_products_and_excludes_unready_wrong_version_and_unscoped_images(): void
+    public function test_index_ranks_images_and_excludes_unready_wrong_version_and_unscoped_images(): void
     {
         $allowed = [];
         $expected = [];
@@ -324,8 +324,93 @@ class VisualEmbeddingIndexTest extends SalesTestCase
         $this->ready($pending, 0.999)->update(['status' => 'pending']);
         $allowed[] = $pending->id;
         $matches = app(MySqlImageEmbeddingIndex::class)->nearest([1.0, ...array_fill(0, 511, 0.0)], config('product_search.model_version'), $allowed, 5);
-        $this->assertSame(array_slice($expected, 0, 5), array_column($matches, 'image_id'));
+        $this->assertSame([$expected[0], $duplicate->id, $expected[1], $expected[2], $expected[3]], array_column($matches, 'image_id'));
         $this->assertCount(5, $matches);
+    }
+
+    public function test_identical_uploaded_image_ranks_first_even_when_embedding_favors_another_product(): void
+    {
+        $target = $this->image();
+        $other = $this->image();
+        Storage::disk('public')->put($other->image_path, $this->imageBytes(41, 53));
+        $this->ready($target, 0.6);
+        $this->ready($other, 0.99);
+        $viewer = User::factory()->create(['branch_id' => $this->branchId, 'role_id' => SalesAccess::provisionRole('inventory_viewer')->id]);
+        $this->actingAs($viewer);
+
+        $upload = new UploadedFile(Storage::disk('public')->path($target->image_path), 'same.jpg', 'image/jpeg', null, true);
+        $response = $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $upload])->assertOk();
+
+        $this->assertSame($target->id, $response->json('data.0.image_id'));
+        $this->assertSame($target->product_id, $response->json('data.0.product_id'));
+        $this->assertSame($target->color_id, $response->json('data.0.color_id'));
+    }
+
+    public function test_matching_color_and_image_are_shown_before_other_variants_of_the_same_product(): void
+    {
+        $black = $this->stock(code: 'TWO-COLORS');
+        $red = Color::firstOrCreate(['name' => 'أحمر'], ['code' => 'RED']);
+        $redVariant = ProductVariant::create(['product_id' => $black->product_id, 'color_id' => $red->id,
+            'size_id' => $black->size_id, 'sku' => 'TWO-COLORS-RED', 'selling_price' => '35.00', 'is_active' => true]);
+        Inventory::create(['branch_id' => $this->branchId, 'product_variant_id' => $redVariant->id,
+            'quantity' => 2, 'average_cost' => '20.00', 'value_minor' => 4000]);
+        $blackImage = $this->image($black);
+        $redImage = $this->image($redVariant);
+        Storage::disk('public')->put($redImage->image_path, $this->imageBytes(41, 53));
+        $this->ready($blackImage, 0.99);
+        $this->ready($redImage, 0.6);
+        $viewer = User::factory()->create(['branch_id' => $this->branchId, 'role_id' => SalesAccess::provisionRole('inventory_viewer')->id]);
+        $this->actingAs($viewer);
+
+        $upload = new UploadedFile(Storage::disk('public')->path($redImage->image_path), 'red.jpg', 'image/jpeg', null, true);
+        $response = $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $upload])->assertOk();
+
+        $this->assertSame($redImage->id, $response->json('data.0.image_id'));
+        $this->assertSame($redImage->thumbnail_url, $response->json('data.0.image_url'));
+        $this->assertSame($red->id, $response->json('data.0.variants.0.color_id'));
+        $this->assertSame($redVariant->id, $response->json('data.0.variants.0.product_variant_id'));
+        $this->assertCount(2, $response->json('data.0.variants'));
+    }
+
+    public function test_weak_visual_matches_are_not_returned_to_fill_the_result_list(): void
+    {
+        $image = $this->image();
+        $this->ready($image, 0.6);
+        $viewer = User::factory()->create(['branch_id' => $this->branchId, 'role_id' => SalesAccess::provisionRole('inventory_viewer')->id]);
+        $this->actingAs($viewer);
+        $upload = UploadedFile::fake()->image('different.jpg', 52, 61);
+
+        $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $upload])
+            ->assertOk()->assertJsonCount(0, 'data');
+    }
+
+    public function test_stale_same_path_embedding_is_not_presented_as_a_current_image(): void
+    {
+        $image = $this->image();
+        $this->ready($image, 0.99);
+        Storage::disk('public')->put($image->image_path, $this->imageBytes(41, 53));
+        $viewer = User::factory()->create(['branch_id' => $this->branchId, 'role_id' => SalesAccess::provisionRole('inventory_viewer')->id]);
+        $this->actingAs($viewer);
+
+        $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId,
+            'image' => UploadedFile::fake()->image('query.jpg', 52, 61)])->assertOk()->assertJsonCount(0, 'data');
+    }
+
+    public function test_exact_match_still_works_when_runtime_is_down_and_other_queries_recover_after_restart(): void
+    {
+        $image = $this->image();
+        $this->ready($image, 0.99);
+        $viewer = User::factory()->create(['branch_id' => $this->branchId, 'role_id' => SalesAccess::provisionRole('inventory_viewer')->id]);
+        $this->actingAs($viewer);
+        $this->provider->callback = fn () => throw new RuntimeException('runtime offline');
+        $exact = new UploadedFile(Storage::disk('public')->path($image->image_path), 'same.jpg', 'image/jpeg', null, true);
+        $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $exact])
+            ->assertOk()->assertJsonPath('data.0.image_id', $image->id);
+        $query = UploadedFile::fake()->image('different.jpg', 52, 61);
+        $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $query])->assertStatus(503);
+        $this->provider->callback = null;
+        $this->postJson(route('search.products.visual'), ['branch_id' => $this->branchId, 'image' => $query])
+            ->assertOk()->assertJsonPath('data.0.image_id', $image->id);
     }
 
     public function test_provider_cleans_search_temporary_files_on_success_and_runtime_failure(): void
